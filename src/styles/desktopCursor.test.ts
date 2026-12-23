@@ -29,6 +29,7 @@ const POINTER_OWNERS = new Set(
       ["src/features/database/Database.module.css", ":global(.cm-openidea-db-banner-action)"],
       ["src/features/database/Database.module.css", ".filterPillClear"],
       ["src/features/database/Database.module.css", ".resultPagerCount"],
+      ["src/features/fbip/Fbip.module.css", ".tab"],
       ["src/features/debugger/editor/editor.module.css", ".inlineValuePart"],
       ["src/features/debugger/editor/editor.module.css", ".inlineShow"],
       ["src/features/debugger/ui/Overlays.module.css", ".bpMore"],
@@ -104,8 +105,8 @@ it("keeps the hand cursor limited to links, link-styled text and clickable gutte
       for (let line = 0; line < lines.length; line++) {
         for (const match of lines[line]!.matchAll(/cursor\s*:\s*["']?pointer["']?/gi)) {
           const owner = ownerAt(lines, line, match.index);
-          if (!pointerOwner(file.slice(ROOT.length + 1), owner))
-            offenders.push(`${file.slice(ROOT.length + 1)}:${line + 1} (${owner})`);
+          const relative = file.slice(ROOT.length + 1).replace(/\\/g, "/");
+          if (!pointerOwner(relative, owner)) offenders.push(`${relative}:${line + 1} (${owner})`);
         }
       }
     }
