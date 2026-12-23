@@ -873,11 +873,36 @@ fn apply_library_classpath(
             matching.is_empty() || matching.iter().any(|(_, allowed)| *allowed)
         });
     }
-    for (entry, allowed) in entries {
-        if allowed
-            && !info.class_paths.iter().chain(&info.module_paths).any(|path| same_entry(path, &entry, cfg!(windows)))
+    for (entry, allowed) in &entries {
+        if *allowed
+            && !info.class_paths.iter().chain(&info.module_paths).any(|path| same_entry(path, entry, cfg!(windows)))
         {
-            info.class_paths.push(entry);
+            info.class_paths.push(entry.clone());
+        }
+    }
+    // Registration order is classpath precedence, as IDEA's Project Structure order is:
+    // the FBIP Home registers external/lib (guava) before modules/*/META-INF/lib
+    // (google-collections), and when the older duplicate comes first, classes fail with
+    // NoSuchMethodError and the server hangs during startup. JDT returns the archives in
+    // its own order, so registered entries go back to their registered rank, after the
+    // launch's own entries (module output and unregistered dependencies keep their order).
+    if !entries.is_empty() {
+        let mut rank: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for (i, (entry, _)) in entries.iter().enumerate() {
+            rank.entry(entry_key(entry, cfg!(windows))).or_insert(i);
+        }
+        for paths in [&mut info.class_paths, &mut info.module_paths] {
+            let mut own: Vec<String> = Vec::with_capacity(paths.len());
+            let mut registered: Vec<(usize, String)> = Vec::new();
+            for path in paths.drain(..) {
+                match rank.get(&entry_key(&path, cfg!(windows))) {
+                    Some(&r) => registered.push((r, path)),
+                    None => own.push(path),
+                }
+            }
+            registered.sort_by_key(|(r, _)| *r);
+            own.extend(registered.into_iter().map(|(_, p)| p));
+            *paths = own;
         }
     }
 }
@@ -1891,6 +1916,41 @@ mod tests {
         assert_eq!(info.build, Some(JavaBuildStatus::Succeeded));
         assert_eq!(info.error_count, 0);
         assert!(info.errors.is_empty());
+    }
+
+    #[test]
+    fn registered_libraries_are_restored_to_registration_order() {
+        use ide_core::settings::{DependencyScope, ProjectLibrary};
+        let root = tempfile::tempdir().unwrap();
+        let libraries = vec![
+            ProjectLibrary {
+                name: "external".into(),
+                classes: vec!["external/lib/guava.jar".into()],
+                scope: DependencyScope::Compile,
+                ..Default::default()
+            },
+            ProjectLibrary {
+                name: "module".into(),
+                classes: vec!["modules/uapbs/META-INF/lib/google-collections.jar".into()],
+                scope: DependencyScope::Compile,
+                ..Default::default()
+            },
+        ];
+        let guava = root.path().join("external/lib/guava.jar").to_string_lossy().into_owned();
+        let collections =
+            root.path().join("modules/uapbs/META-INF/lib/google-collections.jar").to_string_lossy().into_owned();
+        let output = root.path().join("target/classes").to_string_lossy().into_owned();
+        // JDT returns its own order (module output + archives, scrambled): the older duplicate
+        // would win the classpath race and classes fail with NoSuchMethodError at startup.
+        let mut info = JavaLaunchInfo {
+            class_paths: vec![collections.clone(), output.clone(), guava.clone()],
+            module_paths: vec![collections.clone(), guava.clone()],
+            ..Default::default()
+        };
+        apply_library_classpath(&mut info, root.path(), &libraries, false);
+        // Registration order (guava before google-collections), launch's own entries first.
+        assert_eq!(info.class_paths, vec![output.clone(), guava.clone(), collections.clone()]);
+        assert_eq!(info.module_paths, vec![guava, collections]);
     }
 
     #[test]

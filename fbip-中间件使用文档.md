@@ -35,3 +35,4 @@
 - **jdtls 报 "Timed out waiting for client connection on legacy loopback debug session"**：调试会话连接窗口问题，已修（`updateDebugSettings` 前移 + `java.debug.dap.handshakeTimeoutMs=120000`）。
 - **WebView2 报找不到运行时**：环境变量 `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` 指向了被更新清理的旧版本目录，清空该变量即可。
 - **启动慢**：确认运行配置的 VM 参数没有把 classpath 换成全量 Home 库；正确姿势是 NCStarter + 四个 jar（见上）。
+- **直接调试启动后网页访问不了、端口监听但请求全超时**：中间件启动卡死。看 `Home/nclogs/server/nc-log.log` 结尾——若是 `NoSuchMethodError: com.google.common.base.Preconditions...`，是 Home 里旧版 `google-collections-1.0.jar`（modules/uapbs/META-INF/lib）在 classpath 上排到了 `external/lib/guava-32.1.3-jre.jar` 之前导致数据库连接池初始化失败；jstack 看中间件主线程会卡在 `UAPDBConnectionPool.getConnection`。此问题已在 `apply_library_classpath` 修复（注册顺序恢复），若旧包出现请升级；临时规避：用「启动FBIP中间件（先运行再调试）」（NCStarter 路径不受影响）。
