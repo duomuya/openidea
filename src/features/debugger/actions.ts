@@ -507,6 +507,19 @@ async function startConfig(arg: unknown) {
   const jdwpPort = config.debugAdapter === "java-debug" ? Number(config.params?.debugPort ?? 0) : 0;
   if (!pluginConfig && jdwpPort > 0) {
     await executeAction("run.runConfig", { config, saved: false });
+    // The server JVM opens its JDWP port only once the starter has spawned it: wait for the
+    // port, or java-debug's own connect window can expire first.
+    const listening = await call(commands.fbipWaitPort(jdwpPort, 120)).catch(() => false);
+    if (!listening) {
+      notifications().notify({
+        group: "run",
+        level: "warning",
+        key: "debug.jdwpPortWait",
+        title: tx("Cannot attach the debugger"),
+        body: tx("The JVM did not open its JDWP port within 2 minutes; use Attach to Process once the server is up."),
+      });
+      return;
+    }
     await executeAction("debug.attach", { name: config.name, module: "", hostName: "127.0.0.1", port: jdwpPort });
     return;
   }

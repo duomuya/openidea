@@ -241,6 +241,33 @@ pub fn middleware_launch(home: &Path) -> Result<FbipLaunch, String> {
 /// The JDWP port NCStarter's server JVM listens on (`-agentlib:jdwp=…address=5005`).
 pub const JDWP_PORT: u16 = 5005;
 
+/// The plugin's `ServerDebugAction` launch — one direct debug, the way IDEA runs it:
+/// `StartDirectServer` as an `application` configuration whose classpath is the module's
+/// (`${classpath}` = the Home libraries "Update Home Classpath" registers plus the project
+/// output), so java-debug starts the JVM itself with the debugger attached from the first
+/// instruction — no run-then-attach, one session whose Stop is the server. The VM options
+/// are `ServerRunConfiguration.getVMParameters`'s template with `uap.hotwebs` a webapp
+/// list, not a directory; `shortenCommandLine` shrinks the classpath to a JAR manifest
+/// (Java 8 has no `@argfile`), as the plugin's `ShortenCommandLine.MANIFEST`.
+pub fn middleware_debug_launch(home: &Path) -> Result<FbipLaunch, String> {
+    if !home.is_dir() {
+        return Err("请先进行Home配置".into());
+    }
+    let home_str = home.to_string_lossy().replace('\\', "/");
+    let mut args = middleware_vm_args(home, DEFAULT_HOTWEBS, "");
+    args.push("-cp".to_owned());
+    args.push(CLASSPATH_PLACEHOLDER.to_owned());
+    args.push(middleware_main_class(home));
+    Ok(jvm_launch(
+        "application:fbip:middleware",
+        "FBIP 中间件（直接调试）",
+        home_str,
+        DEFAULT_HOTWEBS.to_owned(),
+        java_executable(home),
+        args,
+    ))
+}
+
 /// The webapps the plugin's `ServerRunConfiguration` selects (`hotwebs启动项`, its
 /// `ServerConfigurationOptions` default); the middleware launch itself does not pass
 /// `uap.hotwebs` — the Home's own configuration decides, as with `startup.bat`.
@@ -354,6 +381,27 @@ mod tests {
         assert!(launch.env.get("NC_CLASSPATH").is_some_and(|v| v.contains("starter.jar")));
         assert!(launch.env.get("ANT_HOME").is_some_and(|v| v.ends_with("/ant")));
         assert!(launch.cwd.ends_with(home.path().file_name().unwrap().to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn middleware_debug_launch_is_a_direct_java_application() {
+        let home = home_with_jar();
+        let launch = middleware_debug_launch(home.path()).unwrap();
+        // The plugin's ServerDebugAction shape: java-debug launches the JVM itself.
+        assert_eq!(launch.kind, "application");
+        assert_eq!(launch.debug_adapter.as_deref(), Some("java-debug"));
+        assert!(!launch.params.contains_key("debugPort"), "direct debug must not run-then-attach");
+        assert_eq!(launch.params.get("shortenCommandLine").map(String::as_str), Some("jarmanifest"));
+        let joined = launch.args.join(" ");
+        assert!(joined.contains("-cp ${classpath}"), "{joined}");
+        assert!(joined.contains("ufmiddle.start."), "{joined}");
+        // uap.hotwebs is a webapp list, never a directory path.
+        assert!(joined.contains("-Duap.hotwebs=nccloud,fs,fbip"), "{joined}");
+        assert!(!joined.contains("NCStarter"), "{joined}");
+        assert_eq!(launch.cwd, home.path().to_string_lossy().replace('\\', "/"));
+        // The plugin's ServerRunConfiguration env set.
+        assert_eq!(launch.env.get("IDEA_FIELD_NC_HOME").map(String::as_str), Some(launch.cwd.as_str()));
+        assert_eq!(launch.env.get("IDEA_FIELD_HOTWEBS").map(String::as_str), Some("nccloud,fs,fbip"));
     }
 
     #[test]

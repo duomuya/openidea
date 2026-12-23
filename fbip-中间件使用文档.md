@@ -7,9 +7,9 @@
 - **Home 配置**：选择 NC Home 目录（如 `F:\yonyou_home\8.1`），读取 `ierp/bin/prop.xml` 的 domain 地址；配置持久化到项目设置。
 - **工程转换**：把普通工程转为 FBIP 工程骨架（`META-INF/module.xml`、`src/{client,public,private}`，空工程生成默认 application），与插件的 `renderToNCCModule` 一致；可生成 `generators/fbip.toml`。
 - **更新 Home 类路径**：扫描 Home 的 jar 按插件 `LibraryUtil` 的分组写入 Project Structure 库（jdtls 补全与编译可见），手工配置的库保留。
-- **启动 FBIP 中间件**：复刻 Home 的 `startup.bat` 有效命令——`NCStarter` + `uapSetupCmdLine.bat` 的四个 jar（`starter.jar`、`tools.jar`、`ant-launcher.jar`、`cnytiruces.jar`）+ 其属性与环境变量；不再使用全量 classpath（那会让启动爬行）。
+- **启动 FBIP 中间件（先运行再调试）**：复刻 Home 的 `startup.bat` 有效命令——`NCStarter` + `uapSetupCmdLine.bat` 的四个 jar（`starter.jar`、`tools.jar`、`ant-launcher.jar`、`cnytiruces.jar`）+ 其属性与环境变量；不再使用全量 classpath（那会让启动爬行）。启动后自动附加到 JDWP 端口 5005——NCStarter 派生的服务器 JVM（`AloneBootstrap start`）自带 `-agentlib:jdwp=…address=5005` 监听，断点可命中插件与 NC 代码；配置上的「调试启动」走同一流程（运行 + 附加，先等端口打开再附加）。
+- **直接调试 FBIP 中间件**：与 IDEA 插件 `ServerDebugAction` 一致——`ufmiddle.start.tomcat.StartDirectServer`（或 Home 的 `core.jar` 里的 `wj` 变体）作为 application 配置，classpath 取模块 `${classpath}`（「更新 Home 类路径」注册的库），`uap.hotwebs=nccloud,fs,fbip`（webapp 名单而非目录），`shortenCommandLine=jarmanifest`。java-debug 直接拉起这个 JVM 并从第一条指令就挂上调试器——单会话、无需先运行，Stop 即停服务。这是 IDEA 里「直接调试」的姿势。
 - **启动 FBIP 重量端**：`JStarter`，地址取 `prop.xml` 的 domain。
-- **调试**：启动后自动附加到 JDWP 端口 5005——NCStarter 派生的服务器 JVM（`AloneBootstrap start`）自带 `-agentlib:jdwp=…address=5005` 监听，断点可命中插件与 NC 代码；配置上的「调试启动」走同一流程（运行 + 附加）。
 - **就绪检测**：启动时通知「正在启动」，后台轮询 `http://127.0.0.1:<端口>/fbip/resources/uap/rbac/login/main/index.html`，返回 200 后通知「已就绪」并给出地址；15 分钟未就绪提示查日志。
 - **运行配置持久化**：启动保存 `application:fbip:middleware` / `application:fbip:client` 运行配置（只存一次，改过的参数下次沿用），可在运行配置里编辑 VM 参数。
 
@@ -24,8 +24,9 @@
 
 1. 工具窗口 → FBIP → Home 配置，选择 NC Home。
 2. 右键工程 → 转为 FBIP 工程（可选）；「更新 Home 类路径」。
-3. 「启动 FBIP 中间件」：等「已就绪」通知后访问 `http://127.0.0.1:8090/fbip/resources/uap/rbac/login/main/index.html`（端口取 prop.xml）；调试器自动附加，直接打断点。
-4. 只想运行不附加：在运行配置列表对「FBIP 中间件」点运行。
+3. 「启动 FBIP 中间件（先运行再调试）」：等「已就绪」通知后访问 `http://127.0.0.1:8090/fbip/resources/uap/rbac/login/main/index.html`（端口取 prop.xml）；调试器自动附加，直接打断点。
+4. 「直接调试 FBIP 中间件」：一步启动即调试（与 IDEA 插件一致），断点从启动第一行就生效；等「已就绪」通知后访问同一地址。
+5. 只想运行不附加：在运行配置列表对「FBIP 中间件」点运行。
 
 ## 常见问题
 

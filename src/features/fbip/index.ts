@@ -67,21 +67,36 @@ function reportError(title: string, e: unknown) {
 }
 
 /**
+ * The launch essentials that identify a generated configuration's shape: its kind, whether
+ * the classpath is the `${classpath}` placeholder or an explicit list, and which starter
+ * the command line names (NCStarter / StartDirectServer / JStarter).
+ */
+function launchShape(c: RunConfig): string {
+  const starter = c.args.some((a) => a.includes("NCStarter"))
+    ? "ncstarter"
+    : c.args.some((a) => a.includes("ufmiddle.start."))
+      ? "direct"
+      : c.args.some((a) => a.includes("JStarter"))
+        ? "jstarter"
+        : "other";
+  return `${c.kind}:${c.args.includes("${classpath}") ? "ph" : "x"}:${starter}`;
+}
+
+/**
  * A generated configuration whose launch shape changed (the old ones carried the plugin's
  * `StartDirectServer` with a full-home classpath, or `uap.hotwebs` with a directory path
  * instead of a webapp list — the middleware then serves nothing): replace such a
- * configuration with the fresh one. The user's own edits are not detected and not touched.
+ * configuration with the fresh one. A configuration of the same shape keeps the user's
+ * edits — comparing the shape, not the kind alone, so the NCStarter launch is not
+ * replaced every start and the direct-debug launch is not mistaken for the old
+ * StartDirectServer one.
  */
 async function repairStaleLaunchConfig(fresh: RunConfig): Promise<void> {
   const saved = useRun.getState().configs.find((c) => c.id === fresh.id);
   if (!saved) return;
   const stale =
-    saved.kind === "shell" ||
-    saved.args.some(
-      (a) =>
-        a.includes("ufmiddle.start.") ||
-        (a.startsWith("-Duap.hotwebs=") && /[\\/]/.test(a.slice("-Duap.hotwebs=".length))),
-    );
+    launchShape(saved) !== launchShape(fresh) ||
+    saved.args.some((a) => a.startsWith("-Duap.hotwebs=") && /[\\/]/.test(a.slice("-Duap.hotwebs=".length)));
   if (!stale) return;
   await saveUserConfigs(
     useRun.getState().configs.map((c) => (c.id === fresh.id ? { ...fresh, name: saved.name, detected: false } : c)),
@@ -303,8 +318,10 @@ function registerFbipActions(): () => void {
     },
     {
       id: "fbip.startMiddleware",
-      title: tx("Start FBIP Middleware"),
-      description: tx("Starts the Home's middleware (DirectServer) in the Run tool window"),
+      title: tx("Start FBIP Middleware (run, then debug)"),
+      description: tx(
+        "Starts the middleware (NCStarter) in the Run tool window, then attaches the debugger to port 5005",
+      ),
       category: CATEGORY,
       keywords: ["fbip", "yonyou", "middleware", "start", "中间件", "启动"],
       run: async () => {
@@ -320,6 +337,34 @@ function registerFbipActions(): () => void {
           await attachMiddlewareDebugger(config.name);
         } catch (e) {
           reportError("Start middleware failed", e);
+        }
+      },
+    },
+    {
+      id: "fbip.debugMiddleware",
+      title: tx("Debug FBIP Middleware"),
+      description: tx(
+        "Starts the middleware (StartDirectServer) with the debugger attached, as the IntelliJ plugin does",
+      ),
+      category: CATEGORY,
+      keywords: ["fbip", "yonyou", "middleware", "debug", "中间件", "调试", "直接调试"],
+      run: async () => {
+        const home = requireHome();
+        if (!home) return;
+        try {
+          // `${classpath}` resolves from the module: refresh the Home libraries first so
+          // the launch sees the current jars (as "Start FBIP Heavy Client" does).
+          await call(commands.fbipUpdateClasspath(home)).catch(() => {});
+          const config = await call(commands.fbipLaunch("server-debug", home));
+          // Keep it in Run Configurations (saved once, so edited arguments survive) and debug it.
+          await executeAction("run.createConfig", { config, edit: false });
+          await repairStaleLaunchConfig(config);
+          // java-debug launches the JVM itself with the debugger attached from the first
+          // instruction — one session whose Stop is the server (the plugin's ServerDebugAction).
+          await executeAction("run.debugConfig", { config, saved: true });
+          await announceMiddlewareStartup(home);
+        } catch (e) {
+          reportError("Debug FBIP Middleware failed", e);
         }
       },
     },
@@ -365,7 +410,8 @@ export function activate(): () => void {
       ["fbip.copyToHome", tx("Copy Auth/upm/rest Files to Home")],
       ["fbip.copyResources", tx("Copy resources Files to Home")],
       ["fbip.updateClasspath", tx("Update Home Classpath")],
-      ["fbip.startMiddleware", tx("Start FBIP Middleware")],
+      ["fbip.startMiddleware", tx("Start FBIP Middleware (run, then debug)")],
+      ["fbip.debugMiddleware", tx("Debug FBIP Middleware")],
       ["fbip.startClient", tx("Start FBIP Heavy Client")],
     ].map(([action, label]) => registerMenuSlotItem("pluginTools", { action: action!, label: label! })),
     registerMenuGroup({
@@ -385,6 +431,7 @@ export function activate(): () => void {
           { kind: "separator" },
           { kind: "action", action: "fbip.updateClasspath" },
           { kind: "action", action: "fbip.startMiddleware" },
+          { kind: "action", action: "fbip.debugMiddleware" },
           { kind: "action", action: "fbip.startClient" },
         ];
         return [

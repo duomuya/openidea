@@ -286,7 +286,10 @@ pub async fn fbip_convert_project(host: &Host, window: &str) -> IdeResult<Scaffo
     .await
 }
 
-/// The middleware or client launch for the Run tool window (`kind`: `server` | `client`).
+/// The middleware or client launch for the Run tool window (`kind`: `server` |
+/// `server-debug` | `client`): `server` replicates `startup.bat` (NCStarter, Debug
+/// attaches to its JDWP port), `server-debug` is the plugin's direct StartDirectServer
+/// debug launch java-debug starts with the debugger attached.
 #[command(trust = outside_restricted)]
 pub async fn fbip_launch(host: &Host, window: &str, kind: String, home: String) -> IdeResult<ide_run::RunConfig> {
     let project = host.project(window)?;
@@ -295,6 +298,7 @@ pub async fn fbip_launch(host: &Host, window: &str, kind: String, home: String) 
     let launch: FbipLaunch = blocking(move || {
         match kind.as_str() {
             "client" => ide_fbip::run::client_launch(&home),
+            "server-debug" => ide_fbip::run::middleware_debug_launch(&home),
             _ => ide_fbip::run::middleware_launch(&home),
         }
         .map_err(IdeError::invalid)

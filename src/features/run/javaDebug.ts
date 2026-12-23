@@ -121,11 +121,17 @@ export function jdwpLaunch(config: RunConfig, jdwpPort?: number): RunConfig | nu
   // OpenIDEA's JUnit runner keeps its test tree in the Run tab: the agent waits there, the debugger attaches.
   if (isJunitRunner(config)) return { ...config, args: [JDWP_AGENT, ...args] };
   // Application / Spring Boot configurations are launched by java-debug itself.
-  if (JVM_ADAPTERS.includes(config.debugAdapter ?? "") && !isJvmApplication(config))
+  if (JVM_ADAPTERS.includes(config.debugAdapter ?? "") && !isJvmApplication(config)) {
+    // A configuration whose JVM already listens for JDWP on a known port (`params.debugPort`,
+    // like the FBIP middleware's NCStarter): an injected agent would reach the starter's own
+    // JVM, and the server it spawns inherits JAVA_TOOL_OPTIONS and dies on a duplicate agent.
+    // Null routes Debug to debug.startConfig's run-and-attach branch instead.
+    if (Number(config.params?.debugPort ?? 0) > 0) return null;
     return {
       ...config,
       env: withOption(config.env, "JAVA_TOOL_OPTIONS", agentText(config, config.env.JAVA_TOOL_OPTIONS)),
     };
+  }
   return null;
 }
 
