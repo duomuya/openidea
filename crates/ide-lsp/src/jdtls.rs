@@ -1692,16 +1692,10 @@ impl LspManager {
 
     /// Starts (or reuses) java-debug's DAP server inside jdtls and returns its port.
     pub async fn java_debug_server(&self, path: &Path) -> IdeResult<u16> {
-        // Version 2 hands out a session token; older java-debug ignores the argument.
-        let args = vec![json!(json!({ "protocolVersion": 2 }).to_string())];
-        let v = self.jdtls_command(path, "vscode.java.startDebugSession", args).await.map_err(|e| {
-            if missing_bundle(&e) {
-                IdeError::unavailable("the Java debugger (java-debug) is not loaded into jdtls")
-            } else {
-                e
-            }
-        })?;
-        // Hot code replace after each (auto-)build; errors only cost the feature.
+        // Hot code replace after each (auto-)build; errors only cost the feature. Before the
+        // session starts on purpose: once it does, jdtls waits only ~30 s for the client to
+        // connect, and this command can be slow while jdtls is still importing (observed 15 s,
+        // after which the session had already timed out).
         let settings = json!({ "debugSupportOnDecompiledSource": "on", "hotCodeReplace": "auto", "showStaticVariables": false, "showQualifiedNames": false,
             "showLogicalStructure": true, "showToString": true, "maxStringLength": 0,
             // java-debug NPEs on a missing level (java.util.logging names).
@@ -1712,6 +1706,15 @@ impl LspManager {
         {
             tracing::debug!("vscode.java.updateDebugSettings: {e}");
         }
+        // Version 2 hands out a session token; older java-debug ignores the argument.
+        let args = vec![json!(json!({ "protocolVersion": 2 }).to_string())];
+        let v = self.jdtls_command(path, "vscode.java.startDebugSession", args).await.map_err(|e| {
+            if missing_bundle(&e) {
+                IdeError::unavailable("the Java debugger (java-debug) is not loaded into jdtls")
+            } else {
+                e
+            }
+        })?;
         let (port, token) = parse_debug_server(&v)
             .ok_or_else(|| IdeError::new(ErrorKind::Protocol, format!("unexpected debug server port: {v}")))?;
         self.debug_servers.lock().insert(port, (path.to_path_buf(), token));

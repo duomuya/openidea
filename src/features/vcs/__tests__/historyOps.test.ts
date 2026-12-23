@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { operationActions } from "../BranchWidget";
 import { registerHistoryActions } from "../historyActions";
 import { commitMenu } from "../log/commitMenu";
+import { registerCommitMenuGroup } from "@/workbench/contributions";
 import { extendCommitSelection, selectCommit, selectedCommits, toggleCommitSelection, useGitLog } from "../logStore";
 import { commitKey } from "../multiRoot";
 import { controlLabel, inProgress, operationControls, operationTitle, validateTagName } from "../operations";
@@ -24,6 +25,27 @@ const commit = (summary: string, id = "0123456789abcdef0123456789abcdef01234567"
 
 const menuOrder = (items: ReturnType<typeof commitMenu>) =>
   items.map((item) => (item.kind === "separator" ? "-" : item.kind === "action" ? item.action : item.label));
+
+describe("Git Log commit menu groups", () => {
+  it("appends contributed groups after the built-in items", () => {
+    const seen: string[][] = [];
+    const dispose = registerCommitMenuGroup({
+      id: "test.commitGroup",
+      items: (commits) => {
+        seen.push(commits.map((commit) => commit.id));
+        return [{ id: "testGroup", label: "Test Group", submenu: [{ kind: "action", action: "x", arg: commits }] }];
+      },
+    });
+    try {
+      const c = commit("Fix it");
+      const items = commitMenu(c);
+      expect((items.at(-1) as { label?: string }).label).toBe("Test Group");
+      expect(seen).toEqual([[c.id]]);
+    } finally {
+      dispose();
+    }
+  });
+});
 
 describe("operations in progress", () => {
   it("recognises the operations git can continue or abort", () => {

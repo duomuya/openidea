@@ -42,6 +42,8 @@ ide-streams.workspace = true
 ide-android.workspace = true
 ide-android-preview = { path = "../ide-android-preview" }
 ide-build.workspace = true
+ide-patch.workspace = true
+ide-fbip.workspace = true
 ide-analysis.workspace = true
 ide-coverage.workspace = true
 ide-spell.workspace = true

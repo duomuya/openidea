@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<packmetadata>
+  <canAppliedMiddleware>{canAppliedMiddleware}</canAppliedMiddleware>
+  <canAppliedDB>{canAppliedDB}</canAppliedDB>
+  <patchType>{patchType}</patchType>
+  <modifiedJavaClasses>{modifiedJavaClasses}</modifiedJavaClasses>
+  <description>{description}</description>
+  <modifiedModules>{modifiedModules}</modifiedModules>
+  <needRecreatedLoginJar>{needRecreatedLoginJar}</needRecreatedLoginJar>
+  <applyVersion>{applyVersion}</applyVersion>
+  <patchName>{patchName}</patchName>
+  <bugs>{bugs}</bugs>
+  <provider>{provider}</provider>
+  <patchPriority>{patchPriority}</patchPriority>
+  <patchVersion>{patchVersion}</patchVersion>
+  <dependInfo>{dependInfo}</dependInfo>
+  <canAppliedOS>{canAppliedOS}</canAppliedOS>
+  <id>{id}</id>
+  <time>{time}</time>
+  <department>{department}</department>
+  <needDeploy>{needDeploy}</needDeploy>
+  <searchKeys>{searchKeys}</searchKeys>
+</packmetadata>

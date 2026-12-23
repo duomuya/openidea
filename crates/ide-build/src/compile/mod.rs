@@ -46,6 +46,43 @@ use std::time::{Duration, Instant};
 /// Diagnostics source of build messages in the Problems view and the editor.
 pub const DIAGNOSTICS_SOURCE: &str = "build";
 
+/// Windows' `CreateProcess` caps the whole command line at 32767 characters, and a
+/// Home-sized classpath — thousands of jars — reaches it easily (`os error 206`,
+/// "文件名或扩展名太长"). javac has taken an `@file` of arguments since JDK 6, so
+/// past this cap every argument moves into one.
+pub const COMMAND_LINE_CAP: usize = 30_000;
+
+/// `program args` as long as Windows will count them: the program, a separating
+/// space, and every argument quoted — a conservative upper bound.
+pub fn command_line_len(program: &str, args: &[String]) -> usize {
+    args.iter().fold(program.len() + 1, |n, a| n + a.len() + 3)
+}
+
+/// The folder [`args_file_arg`] writes to; `process::run` removes what it finds
+/// here once the command has run.
+pub fn args_file_dir() -> PathBuf {
+    std::env::temp_dir().join("openidea-args")
+}
+
+/// Writes `args` into `dir/name` — one quoted argument per line, the escaping
+/// `structure_plan` has always used for its source lists — and returns the `@file`
+/// argument standing for them.
+pub fn write_args_file_at(dir: &Path, name: &str, args: &[String]) -> IdeResult<String> {
+    std::fs::create_dir_all(dir).map_err(|e| IdeError::internal(format!("cannot create {} ({e})", dir.display())))?;
+    let path = dir.join(name);
+    let text: String = args.iter().map(|a| format!("\"{}\"\n", a.replace('\\', "\\\\").replace('"', "\\\""))).collect();
+    std::fs::write(&path, text).map_err(|e| IdeError::internal(format!("cannot write {} ({e})", path.display())))?;
+    Ok(format!("@{}", path.to_string_lossy()))
+}
+
+/// [`write_args_file_at`] in the shared temp folder, uniquely named per call.
+pub fn args_file_arg(args: &[String]) -> IdeResult<String> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("args-{}-{seq}.txt", std::process::id());
+    write_args_file_at(&args_file_dir(), &name, args)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum BuildKind {

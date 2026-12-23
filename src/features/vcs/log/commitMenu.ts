@@ -1,5 +1,6 @@
 import type { Commit } from "@/bindings";
 import { executeAction } from "@/platform/actions";
+import { commitMenuGroups, useCommitMenuGroups, type CommitMenuTarget } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
 import { branchMenu, inRepo } from "../branchMenu";
@@ -101,7 +102,7 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
       disabled: !head,
     });
 
-  return [
+  const items: MenuItem[] = [
     { kind: "action", action: "vcs.log.copyRevision", arg: many ? selection : c },
     { kind: "action", action: "vcs.log.maximizeCommitMessage", arg: many ? selection : c },
     { kind: "action", action: "vcs.log.copyCommitMessage", arg: many ? selection : c },
@@ -155,4 +156,10 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     { kind: "separator" },
     { kind: "action", action: "vcs.log.openInBrowser", arg: c, disabled: many },
   ];
+  const contributed = fileHistoryTarget
+    ? []
+    : commitMenuGroups(useCommitMenuGroups.getState().groups).flatMap((group) =>
+        group.items(commits.map((commit): CommitMenuTarget => ({ id: commit.id, repo: commitRepo(commit) ?? null }))),
+      );
+  return contributed.length ? [...items, { kind: "separator" }, ...contributed] : items;
 }

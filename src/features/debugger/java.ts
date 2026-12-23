@@ -284,6 +284,10 @@ export async function javaLaunchConfig(
     extraJson: JSON.stringify({
       __launchEcho,
       debugServer: port,
+      // jdtls 1.64+ refuses debug sessions that do not declare the newer protocol
+      // ("Unauthenticated Java debug sessions are disabled"); Microsoft java-debug
+      // clients send protocolVersion 2.
+      protocolVersion: 2,
       mainClass: parsed.mainClass,
       classPaths,
       modulePaths: info.modulePaths,
@@ -356,6 +360,7 @@ export async function javaAttachConfig(target: JavaAttachTarget, root: string): 
     env: {},
     extraJson: JSON.stringify({
       debugServer: port,
+      protocolVersion: 2,
       hostName: target.hostName,
       port: target.port,
       timeout: 30_000,

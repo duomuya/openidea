@@ -1129,6 +1129,60 @@ export const commands = {
 	 */
 	envReload: () => typedError<EnvReloaded, IdeError>(__TAURI_INVOKE("env_reload")),
 	/**
+	 *  `ModuleUtil.renderToNCCModule` on the project root: give the open project the FBIP
+	 *  skeleton (`META-INF/module.xml`, `src/{client,public,private}`, a default application
+	 *  when they are all empty) so it becomes an FBIP project.
+	 */
+	fbipConvertProject: () => typedError<ScaffoldResult, IdeError>(__TAURI_INVOKE("fbip_convert_project")),
+	/**  `CopyResourcesToHomeAction`: every `resources` folder → `home/resources`. */
+	fbipCopyResources: (home: string, paths: IpcPath[]) => typedError<CopyResult, IdeError>(__TAURI_INVOKE("fbip_copy_resources", { home, paths })),
+	/**
+	 *  `CopyYyconfigAndUpmToHomeAction`: yyconfig → `hotwebs/nccloud/WEB-INF/extend`,
+	 *  `*.upm` / `*.rest` → `home/modules/<module>/META-INF`.
+	 */
+	fbipCopyYyconfig: (home: string, paths: IpcPath[]) => typedError<CopyResult, IdeError>(__TAURI_INVOKE("fbip_copy_yyconfig", { home, paths })),
+	/**  `ModuleUtil.createNCCComponent`: the component tree under a module. */
+	fbipCreateComponent: (modulePath: string, componentName: string) => typedError<ScaffoldResult, IdeError>(__TAURI_INVOKE("fbip_create_component", { modulePath, componentName })),
+	/**  `ModuleUtil.createNCCModule`: a new FBIP module directory under the project root. */
+	fbipCreateModule: (moduleName: string) => typedError<ScaffoldResult, IdeError>(__TAURI_INVOKE("fbip_create_module", { moduleName })),
+	/**  Reads `prop.xml` / `dbdriverset.xml` for the Home config dialog. */
+	fbipHomeLoad: (home: string) => typedError<FbipHome, IdeError>(__TAURI_INVOKE("fbip_home_load", { home })),
+	/**  Writes the datasource list and the security datasource back into `prop.xml`. */
+	fbipHomeSave: (home: string, datasources: DataSourceMeta[], securityDataSource: string) => typedError<null, IdeError>(__TAURI_INVOKE("fbip_home_save", { home, datasources, securityDataSource })),
+	/**
+	 *  `TestConnectListener`: registers a JDBC driver profile from the home's `dbdriverset`
+	 *  entry and connects with the datasource's URL, returning the server version.
+	 */
+	fbipHomeTestConnection: (home: string, meta: DataSourceMeta) => typedError<string, IdeError>(__TAURI_INVOKE("fbip_home_test_connection", { home, meta })),
+	/**  The middleware or client launch for the Run tool window (`kind`: `server` | `client`). */
+	fbipLaunch: (kind: string, home: string) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("fbip_launch", { kind, home })),
+	/**  Writes the NCC patch zip to the export directory. */
+	fbipPatchExport: (home: string, request: NccPatchRequest) => typedError<NccPatchResult, IdeError>(__TAURI_INVOKE("fbip_patch_export", { home, request })),
+	/**  The dialog's file table for the selection (module + display path per file). */
+	fbipPatchPlan: (paths: IpcPath[]) => typedError<PatchPlanRow[], IdeError>(__TAURI_INVOKE("fbip_patch_plan", { paths })),
+	/**  `ModuleUtil.renderToNCCModule`: give an existing folder the FBIP skeleton. */
+	fbipRenderModule: (modulePath: string, moduleName: string) => typedError<ScaffoldResult, IdeError>(__TAURI_INVOKE("fbip_render_module", { modulePath, moduleName })),
+	/**
+	 *  `UpdataClassesAction`: rescans the home's jars into the project's library list. The
+	 *  groups are written as Project Structure libraries (`{name, classes, …}`) — the shape
+	 *  jdtls' `referencedLibraries` and the Project view's External Libraries read — through
+	 *  `settings_set`, so the change is announced and the running language servers
+	 *  reconfigure. Libraries the user configured by hand keep their place; what the previous
+	 *  run wrote (tracked in `fbip.homeLibraryNames`) is replaced.
+	 */
+	fbipUpdateClasspath: (home: string) => typedError<HomeLibrary[], IdeError>(__TAURI_INVOKE("fbip_update_classpath", { home })),
+	/**
+	 *  Polls a loopback port until a connection is accepted (TCP only), so a launch can wait
+	 *  for the middleware's JDWP agent before attaching the debugger.
+	 */
+	fbipWaitPort: (port: number, timeoutSecs: number) => typedError<boolean, IdeError>(__TAURI_INVOKE("fbip_wait_port", { port, timeoutSecs })),
+	/**
+	 *  Polls the middleware's login page until it answers, so a launch can report
+	 *  "ready" — NC takes several minutes to finish starting, and the user was
+	 *  testing the URL while Tomcat was still initializing.
+	 */
+	fbipWaitServer: (port: number, timeoutSecs: number) => typedError<boolean, IdeError>(__TAURI_INVOKE("fbip_wait_server", { port, timeoutSecs })),
+	/**
 	 *  True when the plugin's dialogs can't be shown here: Linux with no portal service on the session
 	 *  bus (running or activatable) and no `zenity`. Every window picks files (the welcome
 	 *  window opens projects with it), so no trust check.
@@ -2030,6 +2084,59 @@ export const commands = {
 	p4Unshelve: (root: string | null, source: number, target: number | null, depotFiles: string[], force: boolean) => typedError<OperationResult, IdeError>(__TAURI_INVOKE("p4_unshelve", { root, source, target, depotFiles, force })),
 	/**  The Perforce workspaces of the project. */
 	p4Workspaces: () => typedError<P4WorkspaceInfo[], IdeError>(__TAURI_INVOKE("p4_workspaces")),
+	/**
+	 *  Aggregates the NCC `config/action` authorization files into `AllActions.xml` /
+	 *  `AllActions_.xml`; progress lines stream on `on_event`.
+	 */
+	patchAuthGenerate: (request: RequestId, home: string, outputDir: string, onEvent: Channel<string>) => typedError<AuthResult, IdeError>(__TAURI_INVOKE("patch_auth_generate", { request, home, outputDir, onEvent })),
+	/**  The `WEB-INF` directories under an NCC Home (for the auth file dialog's scan hint). */
+	patchAuthScanDirs: (home: string) => typedError<string[], IdeError>(__TAURI_INVOKE("patch_auth_scan_dirs", { home })),
+	/**
+	 *  Common decompiler: single jar, directory scan, or Spring Boot project restoration;
+	 *  log lines stream on `on_event`; cancellable with `cancel_request(request)`.
+	 */
+	patchDecompileRun: (request: RequestId, mode: DecompileMode, input: string, output: string, onEvent: Channel<string>) => typedError<DecompileResult, IdeError>(__TAURI_INVOKE("patch_decompile_run", { request, mode, input, output, onEvent })),
+	/**  Writes the patch zip (or tool-type package) to the requested directory. */
+	patchExport: (request: PatchExportRequest) => typedError<PatchExportResult, IdeError>(__TAURI_INVOKE("patch_export", { request })),
+	/**
+	 *  Runs the front-end build (npm install when needed) and zips `build/` as the front-end
+	 *  patch; command output streams on `on_event`; cancellable with `cancel_request(request)`.
+	 */
+	patchFrontendExport: (request: RequestId, config: FrontendExportRequest, onEvent: Channel<string>) => typedError<FrontendExport, IdeError>(__TAURI_INVOKE("patch_frontend_export", { request, config, onEvent })),
+	/**  Front-end project details for the front-end patch dialog: build scripts, package.json, node_modules. */
+	patchFrontendInfo: (root: string) => typedError<FrontendInfo, IdeError>(__TAURI_INVOKE("patch_frontend_info", { root })),
+	/**  Builds (and caches) the multi-language index of an NCC Home. */
+	patchLangIndex: (request: RequestId, home: string, onEvent: Channel<string>) => typedError<LangIndexSummary, IdeError>(__TAURI_INVOKE("patch_lang_index", { request, home, onEvent })),
+	/**  Finds the NCC Home at or above `start` (the open project folder), if any. */
+	patchLangLocateHome: (start: string | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("patch_lang_locate_home", { start })),
+	/**  Reads one multi-language resource for editing (detected encoding + BOM state). */
+	patchLangRead: (source: LangSource) => typedError<LangRead, IdeError>(__TAURI_INVOKE("patch_lang_read", { source })),
+	/**
+	 *  Saves a multi-language resource (jar entries write a HOME patch; an existing target is
+	 *  backed up first; the original encoding and BOM are kept).
+	 */
+	patchLangSave: (home: string, source: LangSource, content: string, target: string | null) => typedError<LangSaveResult, IdeError>(__TAURI_INVOKE("patch_lang_save", { home, source, content, target })),
+	/**  Searches the multi-language index for `keyword` (case-sensitive). */
+	patchLangSearch: (home: string, keyword: string, mode: LangSearchType, onEvent: Channel<string>) => typedError<LangMatch[], IdeError>(__TAURI_INVOKE("patch_lang_search", { home, keyword, mode, onEvent })),
+	/**  Adds files (folders expanded recursively) to the persistent patch list. */
+	patchListAdd: (paths: IpcPath[]) => typedError<PatchListAddResult, IdeError>(__TAURI_INVOKE("patch_list_add", { paths })),
+	/**  Empties the persistent patch list; returns how many existing entries it held. */
+	patchListClear: () => typedError<number, IdeError>(__TAURI_INVOKE("patch_list_clear")),
+	/**  The persistent patch list entries whose file still exists. */
+	patchListLoad: () => typedError<string[], IdeError>(__TAURI_INVOKE("patch_list_load")),
+	/**
+	 *  Scans and decompiles the selected NCC modules / hotwebs / external folders; log and
+	 *  progress stream on `on_event`; cancellable with `cancel_request(request)`.
+	 */
+	patchNccDecompile: (request: RequestId, config: NccConfig, onEvent: Channel<NccEvent>) => typedError<NccSummary, IdeError>(__TAURI_INVOKE("patch_ncc_decompile", { request, config, onEvent })),
+	/**  NCC modules and hotwebs applications of an NCC Home. */
+	patchNccInfo: (home: string) => typedError<NccInfo, IdeError>(__TAURI_INVOKE("patch_ncc_info", { home })),
+	/**  The dialog's file table for the selection: module / service mapping and class status. */
+	patchPlan: (kind: PatchKind, paths: IpcPath[]) => typedError<PatchPlan, IdeError>(__TAURI_INVOKE("patch_plan", { kind, paths })),
+	/**  Files under `root` (or the project) matching `keyword`, mapped for the dialog's table. */
+	patchSearch: (kind: PatchKind, root: string, keyword: string, mode: SearchMode) => typedError<PatchRow[], IdeError>(__TAURI_INVOKE("patch_search", { kind, root, keyword, mode })),
+	/**  Smart paste: writes clipboard Java source under `dir/<package>/<Class>.java`. */
+	patchSmartPaste: (dir: string, text: string, overwrite: boolean) => typedError<SmartPasteOutcome, IdeError>(__TAURI_INVOKE("patch_smart_paste", { dir, text, overwrite })),
 	/**  Files and folders that continue `prefix`, a path being typed in `from`. */
 	pathCompletions: (from: IpcPath, prefix: string) => typedError<PathCompletion[], IdeError>(__TAURI_INVOKE("path_completions", { from, prefix })),
 	/**  Every Laravel / Symfony route source of the project, for the request-path index. */
@@ -7206,6 +7313,16 @@ export type AttributionConfidence =
 /**  Injected at session startup (e.g., `AGENTS.md` / `CLAUDE.md`); actual model attention cannot be proven. */
 "loadedOnly";
 
+/**  Result of generating the aggregated files. */
+export type AuthResult = {
+	rawFile: string,
+	urlFile: string,
+	actionFileCount: number,
+	actionCount: number,
+	webInfDirs: string[],
+	warnings: string[],
+};
+
 /**  Editor › General › Auto Import (LSP code actions). */
 export type AutoImportSettings = {
 	addUnambiguous?: boolean,
@@ -7676,6 +7793,12 @@ export type Browser = {
 	name: string,
 	/**  The program that starts it, for a debugger that launches the browser itself. */
 	executable: string | null,
+};
+
+/**  One BUG row of the dialog's defect table. */
+export type Bug = {
+	bugNum: string,
+	bugDesc: string,
 };
 
 export type BuildEvent = 
@@ -9050,6 +9173,15 @@ export type CopilotAuthStatus = {
 	ghAccounts: GhAuthAccount[],
 };
 
+/**  What one copy run touched. */
+export type CopyResult = {
+	yyconfigDirs: number,
+	metaFiles: number,
+	resourcesDirs: number,
+	/**  `home/modules/<name>/META-INF` targets that received `.upm` / `.rest` files. */
+	metaTargets: string[],
+};
+
 export type CoveragePrepared = CoveragePrepared_Serialize | CoveragePrepared_Deserialize;
 
 export type CoveragePrepared_Deserialize = ({ status: "ready"; runner: string; 
@@ -9224,6 +9356,28 @@ export type DataBreakpointInfo = {
 
 export type DataSource = DataSource_Serialize | DataSource_Deserialize;
 
+/**
+ *  One `<dataSource>` block of `prop.xml`; `password` is stored encrypted when the home
+ *  sets `isEncode` and is decrypted on load / re-encoded on save.
+ */
+export type DataSourceMeta = {
+	name: string,
+	oidMark: string,
+	databaseUrl: string,
+	user: string,
+	password: string,
+	driverClass: string,
+	databaseType: string,
+	maxCon: string,
+	minCon: string,
+	dataSourceClass: string,
+	xaDataSourceClass: string,
+	conIncrement: string,
+	conInUse: string,
+	conIdle: string,
+	isBase: boolean,
+};
+
 export type DataSource_Deserialize = {
 	id?: string,
 	name?: string,
@@ -9324,6 +9478,13 @@ export type DataSource_Serialize = {
 	pluginOwner?: string | null,
 	/**  Id private to the owner, never used as a connection target. */
 	pluginSourceId?: string | null,
+};
+
+/**  One `<database>` of `dbdriverset.xml`; the combo box shows [`Self::display`]. */
+export type DatabaseDriverInfo = {
+	databaseType: string,
+	databaseSubtype: string,
+	drivers: DriverInfo[],
 };
 
 /**  Database › Query Output: where SQL results open. */
@@ -10180,6 +10341,31 @@ export type DebuggerSettings = {
 	builtInServerPort?: number,
 	python?: PythonDebuggerSettings,
 	cpp?: CppDebuggerSettings,
+};
+
+/**  Decompiler used by the Common decompiler dialog. */
+export type DecompileMode = "singleJar" | "scanDir" | "springBoot";
+
+/**  Outcome of one Common decompiler run. */
+export type DecompileResult = {
+	mode: DecompileMode,
+	classCount: number,
+	successCount: number,
+	failCount: number,
+	resourceCount: number,
+	libCount: number,
+	jarCount: number,
+	mainClass: string | null,
+	layout: string,
+	errors: string[],
+};
+
+export type DecompileStats = {
+	classes: number,
+	success: number,
+	copied: number,
+	failed: number,
+	skipped: number,
 };
 
 /**  A decompiled file and the line (0-based) of the type or member asked for. */
@@ -11083,6 +11269,13 @@ export type DocumentTextChange = {
 	insert: string,
 };
 
+/**  The `<domain>` block's first listening address, used by the client launch. */
+export type DomainAddress = {
+	scheme: string,
+	address: string,
+	port: string,
+};
+
 /**  A `dotnet` command the .NET tool window runs on a solution or project file. */
 export type DotnetCommand = "build" | "clean" | "restore";
 
@@ -11133,6 +11326,17 @@ export type DownloadProgress = {
 	path: string,
 	done: number,
 	total: number,
+};
+
+/**  One `<driver>` of a `<database>` entry in `dbdriverset.xml`. */
+export type DriverInfo = {
+	driverType: string,
+	/**  Comma separated paths relative to the home (or to `home/driver`). */
+	driverLib: string,
+	driverClass: string,
+	driverUrl: string,
+	maxCon: string,
+	minCon: string,
 };
 
 export type DuplicateGroup = {
@@ -11915,6 +12119,26 @@ export type FacetConfig_Serialize = {
 	descriptorVersion?: string,
 };
 
+/**  The Home plus everything the dialog shows beside it. */
+export type FbipHome = {
+	/**  `home/ierp/bin/prop.xml` exists (the plugin disables the datasource controls else). */
+	valid: boolean,
+	prop: HomeProp,
+	drivers: DatabaseDriverInfo[],
+	/**  `hotwebs/{nccloud,fbip}/WEB-INF/extend/yyconfig/modules` exists. */
+	hasYyconfig: boolean,
+};
+
+/**  FBIP (YonYou) developer-studio state kept with the project. */
+export type FbipSettings = {
+	/**
+	 *  Names of the libraries the last "Update Home Classpath" wrote into
+	 *  `projectStructure.libraries`, so the next run replaces those instead of
+	 *  leaving stale groups behind when the Home changes.
+	 */
+	homeLibraryNames?: string[],
+};
+
 export type FetchRemoteResult = {
 	remote: string,
 	pruned: string[],
@@ -12380,6 +12604,29 @@ export type Fragment = {
 	range: Range,
 	/**  The fragment's source, from the start of its first line (capped). */
 	text: string,
+};
+
+/**  Where the front-end patch zip landed. */
+export type FrontendExport = {
+	zipPath: string,
+	patchName: string,
+	fileCount: number,
+};
+
+/**  What the dialog asks to package. */
+export type FrontendExportRequest = {
+	root: string,
+	command: string,
+	exportDir: string,
+	name: PatchNameInput,
+};
+
+/**  Information about a front-end project root for the dialog. */
+export type FrontendInfo = {
+	/**  `scripts` keys starting with `build`, in file order (without `npm run`). */
+	scripts: string[],
+	hasPackageJson: boolean,
+	hasNodeModules: boolean,
 };
 
 export type FsConnection = { kind: "sftp"; ssh: string } | 
@@ -13203,6 +13450,21 @@ export type HistoryKind =
 export type HistoryTip = {
 	branch: string | null,
 	commit: string,
+};
+
+/**  One library entry of the Project Structure (the plugin's `Library` groups). */
+export type HomeLibrary = {
+	name: string,
+	/**  Absolute paths: a `classes` / `resources` folder or a `.jar`. */
+	entries: string[],
+};
+
+/**  What of `prop.xml` this tool reads and writes. */
+export type HomeProp = {
+	isEncode: boolean,
+	securityDataSource: string,
+	datasources: DataSourceMeta[],
+	domain: DomainAddress | null,
 };
 
 /**  Snapshot of host-wide CPU, memory, network, disk and process usage. */
@@ -14801,6 +15063,61 @@ export type JvmValue = { kind: "null" } | { kind: "primitive"; typeName: string;
 export type KernelSpec = {
 	name: string,
 	displayName: string,
+};
+
+/**  One hit line (0-based line number). */
+export type LangHit = {
+	lineNum: number,
+	line: string,
+};
+
+/**  Summary returned after building the index. */
+export type LangIndexSummary = {
+	home: string,
+	sourceCount: number,
+	languages: string[],
+	warnings: string[],
+};
+
+/**  Where a multi-language resource lives. */
+export type LangKind = 
+/**  Inside a jar under `langlib` (read-only; saving creates a HOME patch). */
+"jar" | 
+/**  Under `resources/lang` (editable in place). */
+"patch" | 
+/**  Front-end `standard` JSON (editable in place). */
+"front";
+
+/**  A file with its hit lines. */
+export type LangMatch = {
+	source: LangSource,
+	hits: LangHit[],
+};
+
+/**  A read resource for the editor. */
+export type LangRead = {
+	content: string,
+	encoding: string,
+	hadBom: boolean,
+};
+
+/**  Where a save landed, with the backup made when the target existed. */
+export type LangSaveResult = {
+	target: string,
+	backup: string | null,
+	warning: string | null,
+};
+
+/**  Search scope. */
+export type LangSearchType = "all" | "back" | "front";
+
+/**  One indexed multi-language resource. */
+export type LangSource = {
+	kind: LangKind,
+	jar: string | null,
+	file: string | null,
+	entryName: string | null,
+	relativePath: string,
 };
 
 /**  Editor › Code Style › <Language> › Tabs and Indents (unset fields inherit). */
@@ -16698,6 +17015,96 @@ export type NavigationResult = {
 	targets: Location[],
 };
 
+/**  One running task shown in the progress line. */
+export type NccActiveTask = {
+	desc: string,
+	elapsedSecs: number | null,
+};
+
+/**  What the NCC dialog asks to decompile. */
+export type NccConfig = {
+	home: string,
+	outputDir: string,
+	modules: string[],
+	hotwebsClasses: boolean,
+	hotwebsLib: boolean,
+	external: boolean,
+	/**  "fbip" (8.1) or "nccloud" (8.0). */
+	webapp: string,
+	overwrite: boolean,
+	threads: number,
+};
+
+/**  Progress / log events streamed to the dialog. */
+export type NccEvent = { type: "log"; message: string } | { type: "progress"; done: number; total: number; active: number; active_tasks: NccActiveTask[]; stats: DecompileStats };
+
+/**  Module / version information for the dialog. */
+export type NccInfo = {
+	modules: string[],
+	hasFbip: boolean,
+	hasNccloud: boolean,
+};
+
+/**
+ *  A file the dialog exports: its source path and the module the table shows for it
+ *  (the editable "导出后所属模块" column).
+ */
+export type NccPatchFile = {
+	path: string,
+	/**  The `META-INF/module.xml` `name` the user confirmed (or edited). */
+	module: string,
+};
+
+/**  Everything the export dialog asks for (the plugin's `PatchInfoVO`). */
+export type NccPatchRequest = {
+	patchId: string,
+	patchName: string,
+	includeSrc?: boolean,
+	patchType: string,
+	priority: string,
+	referPatch: string,
+	editModule: string,
+	relyPatch: string,
+	keyword: string,
+	patchDesc: string,
+	exportPath: string,
+	needDeploy?: boolean,
+	rebuildAppletJar?: boolean,
+	provider: string,
+	department: string,
+	applyVersion: string,
+	canAppliedOs: string,
+	canAppliedMiddleware: string,
+	canAppliedDb: string,
+	bugs?: Bug[],
+	preWork: string,
+	patchInstall: string,
+	lastWork: string,
+	verifyWork: string,
+	otherWork: string,
+	client2Modules?: boolean,
+	client2Ncchr?: boolean,
+	files?: NccPatchFile[],
+	/**  `NCHomeConfigVO.isAutoClient()` (plugin setting). */
+	autoClient?: boolean,
+};
+
+/**  Where the export landed. */
+export type NccPatchResult = {
+	zipPath: string,
+	fileCount: number,
+};
+
+/**  Final state of a run. */
+export type NccSummary = {
+	stopped: boolean,
+	modules: number,
+	tasks: number,
+	stats: DecompileStats,
+	indexFile: string | null,
+	errorsFile: string | null,
+};
+
 /**  Default auto-retry window for transient network outages during an active agent turn. */
 export type NetworkRetryWindow = "off" | "15m" | "1h" | "4h" | "24h";
 
@@ -17143,6 +17550,42 @@ export type PatchDirectoryMatches = {
 	candidates: PatchDirectoryCandidate[],
 };
 
+/**  What the dialog asks the backend to export. */
+export type PatchExportRequest = {
+	kind: PatchKind,
+	/**  Selected source paths (after the user unchecked rows). */
+	paths: string[],
+	exportDir: string,
+	name: PatchNameInput,
+	format?: PatchFormat,
+	/**  iDOC / FBIP: also write the `.java` source next to its `.class`. */
+	includeSources?: boolean,
+	/**  Sources export: the zip's file name, without `.zip`. */
+	zipName?: string,
+	/**  iDOC: create empty `lib` directories for these services. */
+	libServices?: string[],
+	/**  iDOC: create the front-end patch folder beside the zip. */
+	createFrontendFolder?: boolean,
+	/**  iDOC: also write the FBIP tool-type package (directory + zip). */
+	toolPackage?: ToolPackageMeta | null,
+};
+
+/**  Where the export landed. */
+export type PatchExportResult = {
+	/**  The zip written (for a tool package, the package's zip). */
+	zipPath: string,
+	/**  Files placed in the patch (plus empty lib directories for iDOC). */
+	fileCount: number,
+	/**  Java sources skipped because no class file was found. */
+	missingClassCount: number,
+	/**  The tool package directory, when one was written. */
+	packageDir: string | null,
+	/**  The front-end patch folder, when one was created. */
+	frontendFolder: string | null,
+	/**  The generated patch name. */
+	patchName: string,
+};
+
 /**  One file of a patch (Apply Patch preview). */
 export type PatchFile = {
 	/**  Path relative to the repository root (after the change). */
@@ -17163,6 +17606,29 @@ export type PatchFileDiff = {
 	content: PatchDiffContent,
 };
 
+/**  Deployed directory layout: war (`{svc}/WEB-INF`) or Spring Boot jar (`{svc}/BOOT-INF`). */
+export type PatchFormat = "war" | "springBoot";
+
+/**  Which export the user invoked. */
+export type PatchKind = "idoc" | "fbip" | "sources";
+
+/**  Result of adding paths to the list. */
+export type PatchListAddResult = {
+	/**  New entries added. */
+	added: number,
+	/**  Entries of the list whose file currently exists. */
+	total: number,
+	listFile: string,
+};
+
+/**  Patch name fields. The date part is generated when the export runs. */
+export type PatchNameInput = {
+	version: string,
+	jira: string,
+	remark: string,
+	developer: string,
+};
+
 export type PatchPathMapping = {
 	path: string,
 	directory: IpcPath | null,
@@ -17176,12 +17642,48 @@ export type PatchPlacement = {
 	error: string | null,
 };
 
+/**  The dialog's first look at the selection. */
+export type PatchPlan = {
+	kind: PatchKind,
+	rows: PatchRow[],
+	/**  Files dropped while expanding folders (build output, VCS metadata). */
+	excluded: number,
+};
+
+/**  One row of the dialog's file table before the export runs. */
+export type PatchPlanRow = {
+	/**  The `META-INF/module.xml` `name` covering the file (editable in the dialog). */
+	module: string,
+	/**  The file path with the module root replaced by the module name (the plugin's display). */
+	displayPath: string,
+	path: string,
+};
+
 export type PatchPreview = {
 	files: PatchFile[],
 	base: IpcPath | null,
 	placements: PatchPlacement[] | null,
 	directoryMatches: PatchDirectoryMatches[],
 	automaticMappings: PatchPathMapping[],
+};
+
+/**  One row of the export dialog's file table. */
+export type PatchRow = {
+	/**  Absolute source path. */
+	path: string,
+	fileName: string,
+	module: string,
+	/**  Deployed service names, one entry per copy in the patch. */
+	services: string[],
+	/**  The service mapping came from a shared module (`idoc-core`). */
+	shared: boolean,
+	/**  Primary target in the patch (`{svc}/WEB-INF/classes/...`), shown to the user. */
+	targetPath: string,
+	status: RowStatus,
+	/**  Extra detail, e.g. the number of anonymous classes. */
+	detail: string,
+	/**  Files outside the project are listed but cannot be exported. */
+	applicable: boolean,
 };
 
 export type PatchSource = 
@@ -19570,6 +20072,19 @@ export type RouteSource = {
 	text: string,
 };
 
+/**  How a selected file is handled, for the dialog's status column. */
+export type RowStatus = 
+/**  Mapped to compiled classes found in the build output. */
+"present" | 
+/**  A Java source whose class file is missing (the project needs a build). */
+"missing" | 
+/**  A Java source outside any recognised project / module. */
+"unmapped" | 
+/**  Copied as is (resources and other files, or files of a project type without classes). */
+"copy" | 
+/**  Not inside a multi-module Maven project. */
+"notProject";
+
 export type RubySettings = {
 	/**  Project interpreter executable; empty = auto-detect (`.ruby-version`, mise / asdf, else `ruby` on PATH). */
 	interpreter?: string,
@@ -20076,6 +20591,12 @@ export type ScaffoldEvent =
 /**  A line of a tool's output. */
 { type: "line"; text: string };
 
+/**  What scaffolding produced, for the success notification. */
+export type ScaffoldResult = {
+	path: string,
+	created: string[],
+};
+
 /**  Live status of the host's automation scheduler and OS boot/login service. */
 export type SchedulerHostStatus = SchedulerHostStatus_Serialize | SchedulerHostStatus_Deserialize;
 
@@ -20171,6 +20692,9 @@ export type SdkKind = "python" | "node" |
 export type SearchContext = "any" | "inComments" | "inStringLiterals" | "exceptComments" | "exceptStringLiterals" | "exceptCommentsAndStringLiterals";
 
 export type SearchEvent = { type: "file"; file: FileMatches } | { type: "done"; summary: SearchSummary };
+
+/**  What the dialog's search matches: file names or text inside text files. */
+export type SearchMode = "name" | "content";
 
 export type SearchQuery = {
 	pattern: string,
@@ -20577,6 +21101,8 @@ export type Settings_Deserialize = {
 	languages?: LanguagesSettings_Deserialize,
 	/**  Project Structure: source / test / resource / excluded folders (project-relative). */
 	projectStructure?: ProjectStructureSettings_Deserialize,
+	/**  FBIP (YonYou) developer-studio project state. */
+	fbip?: FbipSettings,
 	/**  Version Control (Git, Commit, Confirmation, Issue Navigation). */
 	vcs?: VcsSettings,
 	/**  Build, Execution, Deployment › Compiler (Build tool window). */
@@ -20664,6 +21190,8 @@ export type Settings_Serialize = {
 	languages: LanguagesSettings_Serialize,
 	/**  Project Structure: source / test / resource / excluded folders (project-relative). */
 	projectStructure: ProjectStructureSettings_Serialize,
+	/**  FBIP (YonYou) developer-studio project state. */
+	fbip: FbipSettings,
 	/**  Version Control (Git, Commit, Confirmation, Issue Navigation). */
 	vcs: VcsSettings,
 	/**  Build, Execution, Deployment › Compiler (Build tool window). */
@@ -20918,6 +21446,17 @@ export type SmartKeysSettings = {
 	/**  The styles Cycle Identifier Case goes through. */
 	cycleCase?: CycleCaseSettings,
 };
+
+/**  What happened when pasting into a directory. */
+export type SmartPasteOutcome = 
+/**  The file was written. */
+{ kind: "written"; path: string } | 
+/**  The target exists and `overwrite` was false; call again with `overwrite`. */
+{ kind: "exists"; path: string } | 
+/**  The text has no `package` declaration. */
+{ kind: "noPackage" } | 
+/**  No class / interface / enum name could be found in the text. */
+{ kind: "noClass" };
 
 export type SourceFolder = {
 	/**  Project-relative, `/`-separated; `""` = the project root. */
@@ -22510,6 +23049,14 @@ export type ToolKind = "languageServer" | "debugger" |
 "plugin" | "formatter" | 
 /**  A command the IDE itself runs, e.g. the Dev Containers CLI. */
 "cli";
+
+/**  Tool-type patch package metadata (`packmetadata.xml`). */
+export type ToolPackageMeta = {
+	patchType: string,
+	priority: string,
+	provider: string,
+	department: string,
+};
 
 export type ToolSettings = {
 	/**  Executable to launch instead of the managed / `PATH` one; empty = auto-detect. */

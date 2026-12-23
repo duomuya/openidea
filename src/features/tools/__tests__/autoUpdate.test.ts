@@ -168,6 +168,9 @@ describe("language server updates (System Settings › Updates)", () => {
     backend.available = [update, gopls];
     await lookForToolUpdates(Date.now() + UPDATES_EVERY_MS);
     expect(notes.filter((n) => n.title !== "rust-analyzer installed" && n.title !== "gopls installed")).toHaveLength(1);
+    // The queued installs restart their servers after `install` returns; a restart landing
+    // once this test ends would leak into the next test's freshly created backend.
+    await vi.waitFor(() => expect([...backend.restarted].sort()).toEqual(["gopls", "rust-analyzer"]));
   });
 
   it("keeps downloads made after an empty startup pending when another window opens", async () => {

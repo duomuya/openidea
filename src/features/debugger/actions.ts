@@ -500,6 +500,16 @@ async function startConfig(arg: unknown) {
     await startBrowser(config, root, show);
     return;
   }
+  // A configuration whose JVM already listens for JDWP on a known port (a script that
+  // starts a server JVM with its own debug agent, like the FBIP middleware's NCStarter):
+  // Debug starts it and attaches to that port — launching the starter in debug mode would
+  // not reach the server JVM it spawns.
+  const jdwpPort = config.debugAdapter === "java-debug" ? Number(config.params?.debugPort ?? 0) : 0;
+  if (!pluginConfig && jdwpPort > 0) {
+    await executeAction("run.runConfig", { config, saved: false });
+    await executeAction("debug.attach", { name: config.name, module: "", hostName: "127.0.0.1", port: jdwpPort });
+    return;
+  }
   if (!pluginConfig && isJavaDebuggable(config)) {
     await startJavaConfig(config, root, origin ?? config, show);
     return;

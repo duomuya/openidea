@@ -35,6 +35,8 @@ ide-workspace = { path = "crates/ide-workspace" }
 ide-sdk = { path = "crates/ide-sdk" }
 ide-android = { path = "crates/ide-android" }
 ide-build = { path = "crates/ide-build" }
+ide-patch = { path = "crates/ide-patch" }
+ide-fbip = { path = "crates/ide-fbip" }
 ide-analysis = { path = "crates/ide-analysis" }
 ide-coverage = { path = "crates/ide-coverage" }
 ide-profiler = { path = "crates/ide-profiler" }

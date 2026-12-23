@@ -119,6 +119,20 @@ pub(crate) fn program_path(program: &str, env: &BTreeMap<String, String>, cwd: &
     ide_core::process::find_executable(program, &search).unwrap_or_else(|| path.to_path_buf())
 }
 
+/// Removes the `@file` arguments [`crate::compile::args_file_arg`] wrote for a
+/// command whose line would not fit Windows' limit. Only files in our own temp
+/// folder are touched; a `@`-style argument of the program itself is left alone.
+fn cleanup_args_files(args: &[String]) {
+    let dir = crate::compile::args_file_dir();
+    for arg in args {
+        if let Some(path) = arg.strip_prefix('@')
+            && Path::new(path).parent() == Some(dir.as_path())
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Runs `program args` in `cwd`, feeding each output line to `on_line`; kills
 /// the process group and returns `cancelled` when `cancel` fires. `Output.text`
 /// keeps every line: callers that parse a complete model from it use this.
@@ -198,12 +212,15 @@ fn run_with_env_capture(
         ide_core::process::prepare_tool(&mut command, Some(cancel));
     }
     if cancel.is_cancelled() {
+        cleanup_args_files(args);
         return Err(IdeError::cancelled());
     }
     // Its own group: `mvnw` / `gradlew` start the JVM as a child, and cancelling kills both.
     ide_core::process::own_group(&mut command).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child =
-        command.spawn().map_err(|e| IdeError::unavailable(format!("cannot start {}: {e}", program.display())))?;
+    let mut child = command.spawn().map_err(|e| {
+        cleanup_args_files(args);
+        IdeError::unavailable(format!("cannot start {}: {e}", program.display()))
+    })?;
     let (tx, rx) = line_queue();
     let pump = |stream: Box<dyn Read + Send>, kind: Stream, tx: mpsc::SyncSender<Line>| {
         std::thread::spawn(move || {
@@ -313,6 +330,7 @@ fn run_with_env_capture(
         }
     }
     let status = child.wait()?;
+    cleanup_args_files(args);
     let mut text = head;
     if truncated {
         if !chunk.is_empty() {

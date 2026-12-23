@@ -286,6 +286,29 @@ pub fn structure_plan(
     }
     let main_cp = library_entries(root, ps, false);
     let compile = |name: &str, sources: &[PathBuf], out: &Path, cp: &[String]| -> IdeResult<BuildStep> {
+        let mut base: Vec<String> = vec![
+            "-encoding".into(),
+            roots.encoding().to_owned(),
+            "-g".into(),
+            "-d".into(),
+            out.to_string_lossy().into_owned(),
+        ];
+        if !cp.is_empty() {
+            base.extend(["-cp".into(), classpath(cp)]);
+        }
+        base.extend(single::release_args(level, jdk.map(|j| j.major)));
+        base.extend(roots.javac_options.iter().cloned());
+        let mut step = BuildStep::new(&javac, &[], root, Format::Gradle);
+        step.env = env.clone();
+        step.mkdirs = vec![out.to_path_buf()];
+        if command_line_len(&javac, &base) > COMMAND_LINE_CAP {
+            // The classpath alone fills the command line (a Home-sized library list):
+            // every argument — options, -cp and the sources — goes into the file.
+            let mut all = base;
+            all.extend(sources.iter().map(|p| p.to_string_lossy().into_owned()));
+            step.args = vec![write_args_file_at(&args_dir, &format!("{name}.args"), &all)?];
+            return Ok(step);
+        }
         let args_file = args_dir.join(format!("{name}.args"));
         // One quoted path per line: the sources outgrow a command line quickly.
         let text: String = sources
@@ -294,17 +317,8 @@ pub fn structure_plan(
             .collect();
         fs::write(&args_file, text)
             .map_err(|e| IdeError::internal(format!("cannot write {} ({e})", args_file.display())))?;
-        let mut step = BuildStep::new(&javac, &[], root, Format::Gradle);
-        step.args.extend(["-encoding".into(), roots.encoding().to_owned(), "-g".into()]);
-        step.args.extend(["-d".into(), out.to_string_lossy().into_owned()]);
-        if !cp.is_empty() {
-            step.args.extend(["-cp".into(), classpath(cp)]);
-        }
-        step.args.extend(single::release_args(level, jdk.map(|j| j.major)));
-        step.args.extend(roots.javac_options.iter().cloned());
+        step.args = base;
         step.args.push(format!("@{}", args_file.to_string_lossy()));
-        step.env = env.clone();
-        step.mkdirs = vec![out.to_path_buf()];
         Ok(step)
     };
     if !main_sources.is_empty() {
@@ -1763,6 +1777,45 @@ mod tests {
         assert!(test_cp.contains("junit.jar"), "{test_cp}");
         assert!(test_step.args.windows(4).any(|w| w == ["-source", "1.8", "-target", "1.8"]));
         assert!(test_step.args.windows(2).any(|w| w[0] == "-d" && Path::new(&w[1]).ends_with("out/test/shop")));
+    }
+
+    /// A Home-sized classpath (the FBIP "Update Home Classpath" writes thousands of
+    /// jars into Project Structure) used to blow Windows' 32767-character command
+    /// line: `cannot start javac: 文件名或扩展名太长 (os error 206)`.
+    #[test]
+    fn moves_a_home_sized_classpath_into_an_argfile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("shop");
+        write(&root.join("src/com/a/Main.java"), "package com.a; class Main {}");
+        let entries: Vec<String> = (0..600)
+            .map(|i| format!("F:/yonyou_home/8.1/external/lib/a-fairly-long-dependency-name-{i:04}.jar"))
+            .collect();
+        let ps = ProjectStructureSettings {
+            libraries: vec![ProjectLibrary { name: "home".into(), classes: entries, ..Default::default() }],
+            ..Default::default()
+        };
+        let roots = StructureRoots { sources: vec![root.join("src")], ..Default::default() };
+        let plan =
+            structure_compile_file_plan(&root, &ps, &roots, None, "", &root.join("src/com/a/Main.java"), "UTF-8")
+                .unwrap();
+        let step = &plan.steps[0];
+        assert_eq!(step.args.len(), 1, "everything moved into one @file: {:?}", step.args);
+        let arg = &step.args[0];
+        assert!(arg.starts_with('@'), "{arg}");
+        let text = fs::read_to_string(arg.trim_start_matches('@')).unwrap();
+        assert!(text.contains("-cp"), "the classpath went into the file");
+        assert!(text.contains("a-fairly-long-dependency-name-0399.jar"), "{text:.200}");
+        assert!(text.contains("Main.java"), "the source went with it");
+
+        // And the plan runs: javac reads options, classpath and sources from the file.
+        let exe = if cfg!(windows) { "javac.exe" } else { "javac" };
+        if std::process::Command::new(exe).arg("-version").output().is_ok_and(|o| o.status.success()) {
+            let cancel = CancellationToken::new();
+            let events = std::sync::Mutex::new(Vec::new());
+            let result = run(&root, &plan, &cancel, &|e| events.lock().unwrap().push(e)).unwrap();
+            assert!(result.success, "expected the @file compile to succeed: {:?}", result.messages);
+            assert!(root.join("out/production/shop/com/a/Main.class").is_file());
+        }
     }
 
     #[test]

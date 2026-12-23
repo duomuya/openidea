@@ -277,11 +277,15 @@ impl LspManager {
         internal_name: impl Future<Output = IdeResult<String>>,
     ) -> IdeResult<String> {
         let jdtls_route = self.jdtls_class_route(path, archive.is_some());
+        let mut jdtls_error = None;
         if self.java_served_by_jdtls(jdtls_route) {
-            let result = self.jdtls_class_file(path, archive.clone()).await;
-            // Starting jdtls can expose a configured fallback.
-            if result.is_ok() || self.java_served_by_jdtls(jdtls_route) {
-                return result;
+            match self.jdtls_class_file(path, archive.clone()).await {
+                Ok(uri) => return Ok(uri),
+                // Starting jdtls can expose a configured fallback; a disk class keeps
+                // that behavior, an archive falls through to the servers below —
+                // java-analyzer materializes entries outside jdtls' model too.
+                Err(e) if archive.is_none() && self.java_served_by_jdtls(jdtls_route) => return Err(e),
+                Err(e) => jdtls_error = Some(e),
             }
         }
         // Use the workspace's server for archives, which can live outside the project.
@@ -292,7 +296,10 @@ impl LspManager {
             .filter(|s| s.name != JDTLS && !s.gave_up())
             .collect();
         if servers.is_empty() {
-            return self.jdtls_class_file(path, archive).await;
+            return match jdtls_error {
+                Some(e) => Err(e),
+                None => self.jdtls_class_file(path, archive).await,
+            };
         }
         for server in &servers {
             self.ensure_started(server);
@@ -317,9 +324,15 @@ impl LspManager {
         }
         // A preferred server found missing only now exposes the jdtls fallback.
         if self.java_served_by_jdtls(jdtls_route) {
-            return self.jdtls_class_file(path, archive).await;
+            return match jdtls_error {
+                Some(e) => Err(e),
+                None => self.jdtls_class_file(path, archive).await,
+            };
         }
-        Err(crate::unsupported(&servers, "Java class-file resolution"))
+        match jdtls_error {
+            Some(e) => Err(e),
+            None => Err(crate::unsupported(&servers, "Java class-file resolution")),
+        }
     }
 
     /// The document the project's Java server shows for source `entry` of the library archive

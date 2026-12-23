@@ -19,6 +19,7 @@ pub mod devcontainer;
 pub mod doc;
 pub mod docker;
 pub mod env;
+pub mod fbip;
 pub mod flutter;
 pub mod fs;
 pub mod github;
@@ -34,6 +35,7 @@ pub mod lsp;
 pub mod maven_placeholder;
 pub mod nav;
 pub mod notebook;
+pub mod patch;
 pub mod plots;
 pub mod project;
 pub mod pytest_fixtures;
@@ -109,6 +111,7 @@ ide_command::domains!(
     doc_commands: crate::ops::doc::commands,
     docker: crate::ops::docker,
     env: crate::ops::env,
+    fbip: crate::ops::fbip,
     flutter: crate::ops::flutter,
     fs: crate::ops::fs,
     github: crate::ops::github,
@@ -125,6 +128,7 @@ ide_command::domains!(
     mcp_reports: crate::mcp::reports,
     nav: crate::ops::nav,
     notebook: crate::ops::notebook,
+    patch: crate::ops::patch,
     plots: crate::ops::plots,
     plugins_commands: crate::plugins::commands,
     plugins_commit: crate::plugins::commit,

@@ -57,6 +57,9 @@ pub(crate) struct Def {
     /// Generation runs: the service's zip, `steps`, `files`, then `after`.
     #[serde(default)]
     pub files: Vec<FileDef>,
+    /// Empty directories created after the files (the FBIP module's `src/{client,public,private}`).
+    #[serde(default)]
+    pub dirs: Vec<String>,
     /// Commands that create the project (an official CLI).
     #[serde(default)]
     pub steps: Vec<StepDef>,
@@ -204,6 +207,10 @@ pub(crate) struct FileDef {
     pub if_set: Option<String>,
     #[serde(default)]
     pub executable: bool,
+    /// Charset of the written bytes (`gb2312`), for files whose declaration and
+    /// readers expect one; anything else is written as UTF-8.
+    #[serde(default)]
+    pub encoding: String,
 }
 
 impl FileDef {

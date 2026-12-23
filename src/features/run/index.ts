@@ -1502,12 +1502,17 @@ export function activate(): () => void {
         run: async ({ arg }) => {
           if (!arg || typeof arg !== "object") return;
           await ensureConfigs();
-          const config = arg as RunConfig;
+          // `{ config, edit: false }` saves without opening Edit Configurations, the way a
+          // generated launch (an FBIP middleware) keeps an editable history entry.
+          const wrapped = "config" in arg ? (arg as { config: RunConfig; edit?: boolean }) : null;
+          const config = wrapped ? wrapped.config : (arg as RunConfig);
           const { configs, temporary } = useRun.getState();
           const created = createdConfigs(configs, temporary, config);
           if (created) await saveUserConfigs(created);
           selectConfig(config.id);
-          useRun.setState({ editorOpen: true, chooserOpen: false, editTarget: config.id });
+          if (wrapped?.edit !== false) {
+            useRun.setState({ editorOpen: true, chooserOpen: false, editTarget: config.id });
+          }
         },
       },
     ]),

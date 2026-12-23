@@ -397,10 +397,25 @@ fn write_files(def: &Def, values: &Values, project: &Path) -> IdeResult<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&path, render(&file.content, values))?;
+        let text = render(&file.content, values);
+        if file.encoding.eq_ignore_ascii_case("gb2312") || file.encoding.eq_ignore_ascii_case("gbk") {
+            // A declaration like `encoding='gb2312'` must match the bytes: the NC
+            // runtime reads them as GBK, the same the plugin's FileWriter produced.
+            let (bytes, _, _) = encoding_rs::GBK.encode(&text);
+            std::fs::write(&path, &bytes)?;
+        } else {
+            std::fs::write(&path, text)?;
+        }
         if file.executable {
             ide_tools::archive::make_executable(&path)?;
         }
+    }
+    for dir in &def.dirs {
+        let rel = render(dir, values);
+        if !crate::catalog::is_safe_rel_path(&rel) {
+            return Err(IdeError::internal(format!("generator directory outside the project: {rel}")));
+        }
+        std::fs::create_dir_all(project.join(&rel))?;
     }
     Ok(())
 }

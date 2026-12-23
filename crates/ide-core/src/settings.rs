@@ -12,6 +12,16 @@ pub use crate::remote_settings::*;
 pub use crate::web_server_settings::*;
 pub use crate::workflow_settings::*;
 
+/// FBIP (YonYou) developer-studio state kept with the project.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FbipSettings {
+    /// Names of the libraries the last "Update Home Classpath" wrote into
+    /// `projectStructure.libraries`, so the next run replaces those instead of
+    /// leaving stale groups behind when the Home changes.
+    pub home_library_names: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -33,6 +43,8 @@ pub struct Settings {
     pub languages: LanguagesSettings,
     /// Project Structure: source / test / resource / excluded folders (project-relative).
     pub project_structure: ProjectStructureSettings,
+    /// FBIP (YonYou) developer-studio project state.
+    pub fbip: FbipSettings,
     /// Version Control (Git, Commit, Confirmation, Issue Navigation).
     pub vcs: VcsSettings,
     /// Build, Execution, Deployment › Compiler (Build tool window).
@@ -1190,6 +1202,7 @@ impl Default for Settings {
             proxy: ProxySettings::default(),
             languages: LanguagesSettings::default(),
             project_structure: ProjectStructureSettings::default(),
+            fbip: FbipSettings::default(),
             vcs: VcsSettings::default(),
             build: BuildSettings::default(),
             console: ConsoleSettings::default(),

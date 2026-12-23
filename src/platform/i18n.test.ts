@@ -317,6 +317,15 @@ describe("catalogs", () => {
     "OpenIDEA",
     // The feature name, as the agents call it.
     "Swarm",
+    // The YonYou Home directory, called this way in every language.
+    "NCC Home",
+    // The Home's webapp folder and the datasource auto-format example: paths and formats.
+    "Hotwebs",
+    "user/password@host:port/db",
+    // The FBIP product name.
+    "FBIP",
+    // A run-target URL placeholder.
+    "https://relay.example:3340",
     // Java's term: IDEA's Lambda gutter icon option keeps it untranslated.
     "Lambda",
     "SCREAMING_SNAKE_CASE",

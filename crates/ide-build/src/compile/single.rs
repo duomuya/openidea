@@ -89,6 +89,11 @@ pub(super) fn build_javac_step(
     }
     step.args.extend(release);
     step.args.push(file.to_string_lossy().into_owned());
+    // A Home-sized classpath cannot ride the command line (Windows' 32767 cap):
+    // javac reads every argument from the @file instead.
+    if command_line_len(javac, &step.args) > COMMAND_LINE_CAP {
+        step.args = vec![args_file_arg(&step.args)?];
+    }
     step.env = env;
     step.mkdirs = vec![out_dir.to_path_buf()];
     Ok(step)

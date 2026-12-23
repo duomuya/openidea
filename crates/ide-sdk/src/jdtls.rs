@@ -200,6 +200,16 @@ pub fn java_args(install: &JdtlsInstall, java_major: u32, script_args: &[String]
             "-Dosgi.bundles.defaultStartLevel=4",
             "-Declipse.product=org.eclipse.jdt.ls.core.product",
             "-Dosgi.checkConfiguration=true",
+            // jdtls 1.64's java-debug rejects debug sessions whose client does not pass
+            // protocolVersion >= 2 to `vscode.java.startDebugSession` ("Unauthenticated
+            // Java debug sessions are disabled"); its compat switch keeps the previous
+            // unauthenticated-loopback session (the port answers on 127.0.0.1 only).
+            // TODO: speak the v2 handshake (protocolVersion 2 + `JavaDebug-Auth:` token)
+            // and drop this, before jdtls removes the legacy session.
+            "-Djava.debug.allowUnauthenticatedLoopback=true",
+            // The legacy session gives the client 30 s to connect (and jdtls may be busy
+            // importing when it starts): leave room for a slow first launch.
+            "-Djava.debug.dap.handshakeTimeoutMs=120000",
         ]
         .map(String::from),
     );
@@ -435,6 +445,8 @@ mod tests {
                 "-Dosgi.bundles.defaultStartLevel=4",
                 "-Declipse.product=org.eclipse.jdt.ls.core.product",
                 "-Dosgi.checkConfiguration=true",
+                "-Djava.debug.allowUnauthenticatedLoopback=true",
+                "-Djava.debug.dap.handshakeTimeoutMs=120000",
                 &format!(r"-Dosgi.sharedConfiguration.area={tools}\config_win"),
                 "-Dosgi.sharedConfiguration.area.readOnly=true",
                 "-Dosgi.configuration.cascaded=true",

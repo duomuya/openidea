@@ -433,10 +433,12 @@ export function buildChangeTree(
         byList.get(id && byList.has(id) ? id : lists.active)?.push(f);
       }
       // The active list first, the others by name, as IDEA sorts them (ChangesBrowserChangeListNode).
+      // Pinned to "en": the machine's default locale would reorder names by pinyin on a
+      // Chinese system and break the order the issue specifies.
       const ordered = [...lists.lists].sort(
         (a, b) =>
           Number(b.id === lists.active) - Number(a.id === lists.active) ||
-          a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }),
+          a.name.localeCompare(b.name, "en", { numeric: true, sensitivity: "base" }),
       );
       for (const l of ordered) {
         const own = byList.get(l.id) ?? [];

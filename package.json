@@ -12,6 +12,8 @@
     "build:phone": "VITE_OPENIDEA_PHONE=1 vite build --config vite.phone.config.ts --outDir dist-phone",
     "preview": "vite preview",
     "tauri": "node scripts/tauri.ts",
+    "package:fast": "node scripts/package.mjs --bundles nsis --no-sign",
+    "package:release": "node scripts/tauri.ts build --bundles msi,nsis --no-sign",
     "test": "vitest run",
     "test:watch": "vitest",
     "smoke": "vitest run --config smoke/vitest.config.ts",

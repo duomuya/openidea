@@ -28,6 +28,8 @@ import { activate as logcat } from "./logcat";
 import { activate as androidPreview } from "./android-preview";
 import { activate as buildTools } from "./build-tools";
 import { activate as build } from "./build";
+import { activate as yonyouPatch } from "./yonyou-patch";
+import { activate as fbip } from "./fbip";
 import { activate as templates } from "./templates";
 import { activate as todo } from "./todo";
 import { activate as settings } from "./settings";
@@ -97,6 +99,8 @@ const features: Array<[string, Activate]> = [
   ["android-preview", androidPreview],
   ["build-tools", buildTools],
   ["build", build],
+  ["yonyou-patch", yonyouPatch],
+  ["fbip", fbip],
   ["templates", templates],
   ["todo", todo],
   ["settings", settings],

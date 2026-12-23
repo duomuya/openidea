@@ -1,0 +1,22 @@
+id = "fbip"
+name = "FBIP Module"
+group = "Java"
+icon = "package"
+description = "A YonYou FBIP business module with META-INF/module.xml and src folders."
+
+dirs = ["src/client", "src/public", "src/private"]
+
+[settings.projectStructure]
+sourceRoots = ["src/client", "src/public", "src/private"]
+
+[[files]]
+path = "META-INF/module.xml"
+encoding = "gb2312"
+content = '''<?xml version="1.0" encoding='gb2312'?>
+<module name="{{name}}">
+	<public>
+	</public>
+	<private>
+	</private>
+</module>
+'''

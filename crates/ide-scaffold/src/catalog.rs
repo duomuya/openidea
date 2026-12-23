@@ -21,6 +21,8 @@ pub(crate) const SOURCES: &[(&str, &str)] = generators![
     "micronaut",
     "ktor",
     "scala",
+    // YonYou FBIP
+    "fbip",
     // Python
     "python",
     "django",

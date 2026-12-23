@@ -62,6 +62,13 @@ describe("virtual document URIs", () => {
 
 describe("libraryEntryPaths", () => {
   const M2 = "/Users/me/.m2/repository/org/springframework/boot/spring-boot/4.1.1";
+  // The offline CFR fallback's URI: `<scheme>:<hex of its JSON>/<Class>.class`.
+  const cfrUri = (jar: string, entry: string) => {
+    const hex = Array.from(new TextEncoder().encode(JSON.stringify({ jar, entry })), (b) =>
+      b.toString(16).padStart(2, "0"),
+    ).join("");
+    return `cfr:${hex}/${entry.slice(entry.lastIndexOf("/") + 1)}`;
+  };
   it.each([
     // The reported case: Go to Declaration into a Maven jar through jdtls.
     [
@@ -102,6 +109,11 @@ describe("libraryEntryPaths", () => {
       ["/m2/my lib/a-1.0-sources.jar!/org/x/Y.kt", "/m2/my lib/a-1.0.jar!/org/x/Y.class"],
     ],
     ["decompiled class on disk", "file:///lib/classes/p/C.class", ["/lib/classes/p/C.class"]],
+    [
+      "offline CFR fallback class",
+      cfrUri("F:/yonyou_home/8.1/lib/foo.jar", "nc/arcp/Collect.class"),
+      ["F:/yonyou_home/8.1/lib/foo.jar!/nc/arcp/Collect.class"],
+    ],
     // Plain paths (src.zip entries, Go modules, node_modules, crates, site-packages) are revealed as they are.
     ["archive entry path", "/jdk/lib/src.zip!/java.base/java/lang/String.java", []],
     ["Go module file", "/Users/me/go/pkg/mod/github.com/x/y@v1.0.0/y.go", []],

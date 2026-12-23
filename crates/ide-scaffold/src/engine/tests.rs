@@ -47,6 +47,24 @@ fn create_template(generator: &str, name: &str, values: &[(&str, &str)]) -> (tem
     (tmp, path)
 }
 
+/// The FBIP generator's `module.xml` declares `gb2312`, so its bytes are GBK (a
+/// Chinese module name survives), and the seeded settings mark the src trio as
+/// source roots the way the plugin's `NCCModuleBuilder` commits them.
+#[test]
+fn fbip_module_writes_gb2312_xml_and_source_roots() {
+    let (_tmp, dir) = create_template("fbip", "用友erm", &[]);
+    for rel in ["src/client", "src/public", "src/private"] {
+        assert!(dir.join(rel).is_dir(), "{rel}");
+    }
+    let bytes = std::fs::read(dir.join("META-INF/module.xml")).unwrap();
+    let text = encoding_rs::GBK.decode(&bytes).0.into_owned();
+    assert!(text.contains("name=\"用友erm\""), "{text}");
+    let settings = std::fs::read_to_string(dir.join(".openidea/settings.toml")).unwrap();
+    for rel in ["src/client", "src/public", "src/private"] {
+        assert!(settings.contains(rel), "{settings}");
+    }
+}
+
 #[test]
 fn java_maven_and_gradle_trees() {
     let (_tmp, dir) = create_template("java", "My App", &[("jdk", "/opt/jdk-21")]);

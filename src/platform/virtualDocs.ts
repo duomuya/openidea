@@ -225,8 +225,9 @@ export function sourceOriginEntryPaths(origin: { archive: string; entry: string;
  * Where a library document URI lies in the Project view's External Libraries,
  * as `<archive>!/<entry>` paths, most specific first: jdtls' `jdt://contents/…`
  * classes (dependency jars, the JDK's modules in `lib/src.zip`), `jar:` entries
- * (classes and sources jars) and decompiled `file:` classes. Empty for anything
- * else; a missing entry still leads to its package folder.
+ * (classes and sources jars), the offline CFR fallback's `cfr:` entries and
+ * decompiled `file:` classes. Empty for anything else; a missing entry still
+ * leads to its package folder.
  */
 export function libraryEntryPaths(uri: string, archives: readonly string[] = []): string[] {
   const base = uri.split(/[?#]/)[0]!;
@@ -240,6 +241,13 @@ export function libraryEntryPaths(uri: string, archives: readonly string[] = [])
     const exact = `${jar}!/${entry}`;
     const stem = entry.replace(/\.[^./]*$/, "");
     return [exact, ...jarCandidates(jar, stem, archives).filter((p) => p !== exact)];
+  }
+  if (scheme === "cfr") {
+    const v = hexJsonOf(uri, "cfr:");
+    if (!v || typeof v.jar !== "string" || typeof v.entry !== "string") return [];
+    const exact = `${v.jar}!/${v.entry}`;
+    const stem = v.entry.replace(/\.[^./]*$/, "");
+    return [exact, ...jarCandidates(v.jar, stem, archives).filter((p) => p !== exact)];
   }
   if (scheme !== "jdt") return [];
   // jdt://contents/<jar or module>/<package>/<Class.class>?=<project>/<escaped jar path><package(Class.class

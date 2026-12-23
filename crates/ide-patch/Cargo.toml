@@ -1,0 +1,16 @@
+[package]
+name = "ide-patch"
+description = "Yonyou FBIP / iDOC patch export: module detection, file mapping and zip packaging"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+encoding_rs.workspace = true
+jiff.workspace = true
+serde.workspace = true
+specta.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

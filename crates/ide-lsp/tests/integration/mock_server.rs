@@ -6811,6 +6811,9 @@ async fn class_file_opening_routes_archive_and_output_classes() {
             .await
             .is_err()
     );
+    // An archive jdtls cannot resolve falls through to java-analyzer, which can
+    // materialize entries outside the JDT model; the miss above is that one ask.
+    assert_eq!(h.launcher.state("java-analyzer").requested("java-analyzer/classFile").len(), 1);
 
     // An output class opens as its decompiled class document even when the project source exists.
     let sources = h.root.join("src/main/java");
@@ -6829,7 +6832,8 @@ async fn class_file_opening_routes_archive_and_output_classes() {
     assert_eq!(vd.language_id.as_str(), "java");
     assert_eq!(vd.title, "Missing.class");
     assert!(s.requested("java/classFileContents").iter().any(|p| p["uri"] == uri));
-    assert!(h.launcher.state("java-analyzer").requested("java-analyzer/classFile").is_empty());
+    // The output classes above never reach java-analyzer: only the archive miss did.
+    assert_eq!(h.launcher.state("java-analyzer").requested("java-analyzer/classFile").len(), 1);
 }
 
 /// Writes the archive `path` with `entries`.

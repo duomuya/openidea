@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { isSameOrInside } from "@/platform/paths";
-import { moduleBuildFiles, withNewModule } from "@/platform/projectModules";
+import { addNccSourceRoots, moduleBuildFiles, nccSourceRoots, withNewModule } from "@/platform/projectModules";
 import { NewProjectDialog } from "./NewProject";
 
 interface NewModuleRequest {
@@ -50,6 +50,9 @@ export function NewModuleOverlay() {
         else {
           const settings = await commands.settingsGet();
           const structure = withNewModule(settings.projectStructure, request.root, dir, jdk);
+          // An FBIP module compiles and navigates only with its `src/{client,public,private}`
+          // as source roots (the plugin marks them in `createNCCComponent`).
+          const ncc = addNccSourceRoots(structure, request.root, await nccSourceRoots(dir));
           const build = moduleBuildFiles(request.root, dir, files);
           if (build.maven) {
             const links = settings.languages.java.maven?.linkedProjects ?? [];
@@ -71,7 +74,7 @@ export function NewModuleOverlay() {
               ),
             );
           }
-          const updated = await call(commands.settingsSet("project", "projectStructure", JSON.stringify(structure)));
+          const updated = await call(commands.settingsSet("project", "projectStructure", JSON.stringify(ncc)));
           useProject.setState({ settings: updated });
         }
         close();

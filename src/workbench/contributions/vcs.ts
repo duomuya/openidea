@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import type { CommitSelection } from "@/bindings";
+import type { MenuItem } from "@/ui/Menu";
 import { create } from "zustand";
 
 type GitLogChecksCell = ComponentType<{ root: string; revision: string }>;
@@ -150,4 +151,42 @@ export function registerCloneSource(source: CloneSourceContribution): () => void
 /** Registered clone sources in order. */
 export function cloneSourceList(sources = useCloneSources.getState().sources): CloneSourceContribution[] {
   return [...sources.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id));
+}
+
+// ---------------------------------------------------------------------------
+// Git Log commit context menu groups: features add items for the selected commits
+// (IDEA's Vcs.Log.ContextMenu group), appended after the built-in items.
+
+export interface CommitMenuTarget {
+  /** Full commit hash. */
+  id: string;
+  /** Root of the repository the commit belongs to. */
+  repo: string | null;
+}
+
+export interface CommitMenuGroup {
+  id: string;
+  /** Lower first. */
+  order?: number;
+  items(commits: readonly CommitMenuTarget[]): MenuItem[];
+}
+
+export const useCommitMenuGroups = create<{ groups: ReadonlyMap<string, CommitMenuGroup> }>(() => ({
+  groups: new Map(),
+}));
+
+export function registerCommitMenuGroup(group: CommitMenuGroup): () => void {
+  useCommitMenuGroups.setState((s) => ({ groups: new Map(s.groups).set(group.id, group) }));
+  return () =>
+    useCommitMenuGroups.setState((s) => {
+      if (s.groups.get(group.id) !== group) return s;
+      const groups = new Map(s.groups);
+      groups.delete(group.id);
+      return { groups };
+    });
+}
+
+/** Registered commit menu groups in display order. */
+export function commitMenuGroups(groups = useCommitMenuGroups.getState().groups): CommitMenuGroup[] {
+  return [...groups.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id));
 }

@@ -1677,6 +1677,10 @@ pub(super) async fn virtual_document_content(
         let document = crate::ops::java::bytecode::bytecode_virtual_document(host, window, uri).await?;
         return Ok(ide_lsp::VirtualDocumentContent { document, provider: None });
     }
+    if crate::ops::java::cfr::is_cfr_uri(uri) {
+        let document = crate::ops::java::cfr::cfr_virtual_document(host, window, uri).await?;
+        return Ok(ide_lsp::VirtualDocumentContent { document, provider: None });
+    }
     host.project(window)?.lsp.virtual_document_with_provider(uri).await
 }
 
@@ -1832,7 +1836,21 @@ pub async fn lsp_library_sources(
 #[command(trust = trusted)]
 pub async fn lsp_resolve_class_file(host: &Host, window: &str, path: std::path::PathBuf) -> IdeResult<String> {
     let archive = ide_vfs::split_archive_path(&path);
-    host.project(window)?.lsp.java_class_file(&path, archive, read_internal_class_name(&path)).await
+    let project = host.project(window)?;
+    match project.lsp.java_class_file(&path, archive.clone(), read_internal_class_name(&path)).await {
+        Ok(uri) => Ok(uri),
+        Err(e) => {
+            // No server could place the class in its model (a Home jar outside every
+            // index, jdtls not ready, …): the bundled CFR decompiles it offline.
+            if let Some((jar, entry)) = archive
+                && entry.ends_with(".class")
+            {
+                tracing::info!("class resolve fell back to CFR for {}: {e}", path.display());
+                return Ok(crate::ops::java::cfr::cfr_uri(&jar, &entry));
+            }
+            Err(e)
+        }
+    }
 }
 
 /// The Java server's document for a `.java` entry of a library archive (`src.zip`, a sources jar).

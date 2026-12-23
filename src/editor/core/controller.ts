@@ -1430,7 +1430,12 @@ export class EditorController implements SlotHost {
         if (isLibraryPath(path) && !isVirtualUri(target)) markLibraryFile(target);
         return this.openFileRequest(target, o, generation);
       } catch (e) {
-        notifications().notify({ level: "warning", title: "Cannot open library class", body: String(e), group: "lsp" });
+        notifications().notify({
+          level: "warning",
+          title: "Cannot open library class",
+          body: e instanceof Error ? e.message : String(e),
+          group: "lsp",
+        });
         return;
       }
     }
