@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { formatMessage, tx } from "@/platform/i18n";
 import { call, commands, type NccPatchRequest, type PatchPlanRow } from "@/platform/ipc";
 import { open as openFileDialog } from "@/platform/dialog";
+import { openDirectory } from "@/platform/fileManager";
 import { ipcPath } from "@/platform/paths";
 import { showError } from "@/workbench/messages";
 import { Button, Checkbox, Dialog, Input, Select, T, type SelectOption } from "@/ui";
@@ -16,6 +17,17 @@ import styles from "./Fbip.module.css";
 
 /** Stable empty selection: the plan effect must not re-run when the store is closed. */
 const NO_PATHS: string[] = [];
+
+/** The folder the export writes beside the zip (`<name>.zip` and `<name>/` share it). */
+function patchFolderOf(zipPath: string): string {
+  return zipPath.replace(/\.zip$/i, "");
+}
+
+/** The directory a path is in (both separators, as the dialogs' paths use). */
+function directoryOf(path: string): string {
+  const index = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return index > 0 ? path.slice(0, index) : path;
+}
 
 /** A defect row with a stable identity for the table key. */
 interface BugRow {
@@ -120,6 +132,8 @@ export function NccPatchDialog() {
   const [otherWork, setOtherWork] = useState("");
 
   const [status, setStatus] = useState<Status | null>(null);
+  /** The zip the last successful export wrote, for the open buttons. */
+  const [exported, setExported] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -209,10 +223,12 @@ export function NccPatchDialog() {
       autoClient: true,
     };
     setBusy(true);
+    setExported(null);
     setStatus({ text: tx("Exporting…"), kind: "ok" });
     try {
       const result = await call(commands.fbipPatchExport(home, request));
       saveSettings({ exportPath: path, provider: provider.trim(), department: department.trim() });
+      setExported(result.zipPath);
       setStatus({
         text: formatMessage(tx("Exported {count} files to {path}"), {
           count: result.fileCount,
@@ -627,6 +643,26 @@ export function NccPatchDialog() {
             className={`${styles.status} ${status.kind === "ok" ? styles.ok : status.kind === "warn" ? styles.warn : styles.error}`}
           >
             {status.text}
+          </div>
+        ) : null}
+        {exported ? (
+          <div className={styles.buttonRow}>
+            {/* Navigate into the patch folder (its contents) and into the folder that
+                holds the zip — `revealInFileManager` on a directory opens its parent. */}
+            <Button
+              variant="secondary"
+              onClick={() => void openDirectory(patchFolderOf(exported))}
+              aria-label={tx("Open Patch")}
+            >
+              <T>Open Patch</T>
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => void openDirectory(directoryOf(exported))}
+              aria-label={tx("Open Patch Folder")}
+            >
+              <T>Open Patch Folder</T>
+            </Button>
           </div>
         ) : null}
       </div>

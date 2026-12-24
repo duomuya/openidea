@@ -136,3 +136,21 @@ export async function openWithSystemApp(path: string, target = windowTarget()): 
     return false;
   }
 }
+
+/**
+ * Opens a directory in the file manager, navigating into it. `revealInFileManager` only
+ * *selects* a path inside its parent folder — on Windows revealing a directory opens its
+ * parent — which is why the patch export's "open the patch folder" buttons navigate
+ * instead. Unlike `openWithSystemApp` there is no project-bounds check: an export lives
+ * in the directory the user chose, usually outside the project.
+ */
+export async function openDirectory(path: string): Promise<boolean> {
+  if (!isTauri() || isWebMode()) return false;
+  try {
+    await call(commands.fsOpenDirectory(path));
+    return true;
+  } catch (e) {
+    console.warn(`cannot open the directory ${path}`, e);
+    return false;
+  }
+}

@@ -1154,7 +1154,12 @@ export const commands = {
 	 *  entry and connects with the datasource's URL, returning the server version.
 	 */
 	fbipHomeTestConnection: (home: string, meta: DataSourceMeta) => typedError<string, IdeError>(__TAURI_INVOKE("fbip_home_test_connection", { home, meta })),
-	/**  The middleware or client launch for the Run tool window (`kind`: `server` | `client`). */
+	/**
+	 *  The middleware or client launch for the Run tool window (`kind`: `server` |
+	 *  `server-debug` | `client`): `server` replicates `startup.bat` (NCStarter, Debug
+	 *  attaches to its JDWP port), `server-debug` is the plugin's direct StartDirectServer
+	 *  debug launch java-debug starts with the debugger attached.
+	 */
 	fbipLaunch: (kind: string, home: string) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("fbip_launch", { kind, home })),
 	/**  Writes the NCC patch zip to the export directory. */
 	fbipPatchExport: (home: string, request: NccPatchRequest) => typedError<NccPatchResult, IdeError>(__TAURI_INVOKE("fbip_patch_export", { home, request })),
@@ -1267,6 +1272,15 @@ export const commands = {
 	 *  doesn't tell (SVG, formats not decoded here, damaged files).
 	 */
 	fsImageSize: (path: string) => typedError<[number, number] | null, IdeError>(__TAURI_INVOKE("fs_image_size", { path })),
+	/**
+	 *  Opens a directory in the file manager, navigating into it. `revealItemInDir` only
+	 *  *selects* a path inside its parent folder — on Windows revealing a directory opens
+	 *  its parent — which is why the patch export's "open the patch folder" buttons navigate
+	 *  instead. The path is an export result the user chose a home for, usually outside the
+	 *  project, and a directory cannot execute anything, so unlike `fs_open_with_system`
+	 *  there is no project-bounds check.
+	 */
+	fsOpenDirectory: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_open_directory", { path })),
 	/**
 	 *  Opens a project file with its default application (Office, PDF readers). The checks run here,
 	 *  in the backend, instead of widening the webview's opener permissions: the window must be a

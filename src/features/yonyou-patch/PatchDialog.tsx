@@ -15,7 +15,7 @@ import {
   type SearchMode,
 } from "@/platform/ipc";
 import { open as openFileDialog } from "@/platform/dialog";
-import { revealInFileManager } from "@/platform/fileManager";
+import { openDirectory, revealInFileManager } from "@/platform/fileManager";
 import { notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { Button, Checkbox, Dialog, Input, Select, Spinner, T } from "@/ui";
@@ -335,7 +335,9 @@ function PatchDialog({ request }: { request: PatchDialogRequest }) {
           { label: tx("Show Patch"), run: () => void revealInFileManager(result.zipPath) },
           {
             label: tx("Show Patch Folder"),
-            run: () => void revealInFileManager(result.packageDir ?? directoryOf(result.zipPath)),
+            // Reveal only *selects* a path in its parent folder (on Windows it opens the
+            // parent of a directory): navigate into the patch folder instead.
+            run: () => void openDirectory(result.packageDir ?? directoryOf(result.zipPath)),
           },
         ],
       });

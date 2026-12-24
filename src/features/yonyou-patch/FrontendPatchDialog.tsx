@@ -7,7 +7,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { formatMessage, tx } from "@/platform/i18n";
 import { call, commands, nextRequestId, type FrontendInfo } from "@/platform/ipc";
 import { open as openFileDialog } from "@/platform/dialog";
-import { openWithSystemApp } from "@/platform/fileManager";
+import { openDirectory, openWithSystemApp } from "@/platform/fileManager";
 import { ipcPath } from "@/platform/paths";
 import { ask } from "@/workbench/messages";
 import { Button, Dialog, Input, Select, Spinner, T } from "@/ui";
@@ -164,7 +164,9 @@ export function FrontendPatchDialog({ detectedRoot }: { detectedRoot: string }) 
         ],
       });
       if (choice.button === "open") void openWithSystemApp(result.zipPath);
-      else if (choice.button === "dir") void openWithSystemApp(directoryOf(result.zipPath));
+      // `openWithSystemApp` requires a file and `revealInFileManager` opens a directory's
+      // parent: navigate into the export folder instead.
+      else if (choice.button === "dir") void openDirectory(directoryOf(result.zipPath));
     } catch (e) {
       setRunning(false);
       requestRef.current = null;
