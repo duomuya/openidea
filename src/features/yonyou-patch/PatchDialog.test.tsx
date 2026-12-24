@@ -22,7 +22,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 vi.mock("@/platform/dialog", () => ({ open: vi.fn(async () => null) }));
 vi.mock("@/platform/fileManager", () => ({
-  revealInFileManager: vi.fn(async () => true),
+  openWithSystemApp: vi.fn(async () => true),
   openDirectory: vi.fn(async () => true),
 }));
 

@@ -3,6 +3,7 @@
 //! (the IntelliJ plugin's `ExportIdocFrontendPatchDialog` / `FrontendPatchRunner`).
 
 use crate::PatchNameInput;
+use crate::archive::entry_time;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
@@ -192,6 +193,8 @@ fn zip_directory(source_dir: &Path, prefix: &str, zip_file: &Path) -> io::Result
         options: SimpleFileOptions,
         count: &mut usize,
     ) -> io::Result<()> {
+        // Entry times come from the source files: the default DateTime is 1980-01-01.
+        let options = options.last_modified_time(entry_time(file));
         if file.is_dir() {
             writer.add_directory(entry, options).map_err(io::Error::other)?;
             let mut children: Vec<PathBuf> =
@@ -327,5 +330,21 @@ mod tests {
         }
         names.sort();
         assert_eq!(names, vec!["patch/", "patch/assets/", "patch/assets/app.js", "patch/index.html"]);
+    }
+
+    #[test]
+    fn zip_entry_times_come_from_the_source_files() {
+        // The default DateTime is 1980-01-01; a freshly written file carries the current year,
+        // so anything below 2020 means the mtime was dropped.
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("patch");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("index.html"), "hi").unwrap();
+        let zip = dir.path().join("patch.zip");
+        zip_directory(&src, "patch/", &zip).unwrap();
+        let mut archive = zip::ZipArchive::new(File::open(&zip).unwrap()).unwrap();
+        let entry = archive.by_name("patch/index.html").unwrap();
+        let year = entry.last_modified().map(|t| t.year()).unwrap_or(0);
+        assert!(year >= 2020, "stamped {year}");
     }
 }

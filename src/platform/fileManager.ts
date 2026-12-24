@@ -123,8 +123,9 @@ export function canOpenWithSystemApp(target = windowTarget()): boolean {
 }
 
 /**
- * Launches `path` with its associated application. The backend checks that the window is trusted and
- * that the file lies inside its project. False when this desktop cannot, or the launch was refused.
+ * Launches `path` with its associated application. The backend checks that the window is trusted;
+ * any existing file may open (patch exports live outside the project). False when this desktop
+ * cannot, or the launch was refused.
  */
 export async function openWithSystemApp(path: string, target = windowTarget()): Promise<boolean> {
   if (!canOpenWithSystemApp(target)) return false;
@@ -141,8 +142,7 @@ export async function openWithSystemApp(path: string, target = windowTarget()): 
  * Opens a directory in the file manager, navigating into it. `revealInFileManager` only
  * *selects* a path inside its parent folder — on Windows revealing a directory opens its
  * parent — which is why the patch export's "open the patch folder" buttons navigate
- * instead. Unlike `openWithSystemApp` there is no project-bounds check: an export lives
- * in the directory the user chose, usually outside the project.
+ * instead. An export lives in the directory the user chose, usually outside the project.
  */
 export async function openDirectory(path: string): Promise<boolean> {
   if (!isTauri() || isWebMode()) return false;

@@ -605,23 +605,15 @@ pub async fn fs_read_texts(host: &Host, window: &str, paths: Vec<PathBuf>) -> Id
     .await
 }
 
-/// The file `window` may hand to the OS's default application: `path` itself, resolved, when it is a
-/// file inside the window's project (its folder or a content root). The window must be trusted and
-/// open locally; a remote window's files live on its own machine and are not launched here.
+/// The file `window` may hand to the OS's default application: `path` itself, resolved. The window
+/// must be trusted and open locally; a remote window's files live on its own machine and are not
+/// launched here. No project-bounds check: patch exports deliberately live outside the project.
 pub fn system_open_target(host: &Host, window: &str, path: PathBuf) -> IdeResult<PathBuf> {
     host.require_trust(window)?;
-    let project = host.project(window)?;
     let real =
         dunce::canonicalize(&path).map_err(|_| IdeError::not_found(format!("{}: no such file", path.display())))?;
     if !real.is_file() {
         return Err(IdeError::invalid(format!("{}: not a file", path.display())));
-    }
-    let roots: Vec<PathBuf> = std::iter::once(project.root.clone())
-        .chain(project.content_roots())
-        .filter_map(|root| dunce::canonicalize(root).ok())
-        .collect();
-    if !inside_any_root(&real, &roots) {
-        return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
     }
     Ok(real)
 }

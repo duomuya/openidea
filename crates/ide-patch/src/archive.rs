@@ -13,6 +13,30 @@ fn options() -> SimpleFileOptions {
     SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)
 }
 
+/// The zip timestamp of a source file: its modification time in local civil time (the DOS
+/// timestamp stores local time, which the file managers show), falling back to the format's
+/// 1980 epoch when the file has no readable time. Without this every entry is written as
+/// 1980-01-01 and the extracted files carry that date too.
+pub(crate) fn entry_time(path: &Path) -> zip::DateTime {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| jiff::Timestamp::try_from(time).ok())
+        .map(|time| time.to_zoned(jiff::tz::TimeZone::system()))
+        .and_then(|zoned| {
+            zip::DateTime::from_date_and_time(
+                zoned.year().try_into().ok()?,
+                zoned.month() as u8,
+                zoned.day() as u8,
+                zoned.hour() as u8,
+                zoned.minute() as u8,
+                zoned.second() as u8,
+            )
+            .ok()
+        })
+        .unwrap_or_default()
+}
+
 fn entry_name(target: &str) -> String {
     target.replace('\\', "/").trim_start_matches('/').to_owned()
 }
@@ -34,7 +58,7 @@ pub fn write_zip(zip_path: &Path, files: &[ExportFile], empty_dirs: &[String]) -
         if name.is_empty() || !written.insert(name.clone()) {
             continue;
         }
-        writer.start_file(name, options()).map_err(io::Error::other)?;
+        writer.start_file(name, options().last_modified_time(entry_time(&file.source))).map_err(io::Error::other)?;
         io::copy(&mut File::open(&file.source)?, &mut writer)?;
         count += 1;
     }
@@ -60,10 +84,11 @@ pub fn write_dir_zip(dir: &Path, zip_path: &Path) -> io::Result<()> {
     let mut writer = ZipWriter::new(File::create(zip_path)?);
     for path in paths {
         let relative = path.strip_prefix(dir).map_err(io::Error::other)?.to_string_lossy().replace('\\', "/");
+        let options = options().last_modified_time(entry_time(&path));
         if path.is_dir() {
-            writer.add_directory(format!("{relative}/"), options()).map_err(io::Error::other)?;
+            writer.add_directory(format!("{relative}/"), options).map_err(io::Error::other)?;
         } else {
-            writer.start_file(relative, options()).map_err(io::Error::other)?;
+            writer.start_file(relative, options).map_err(io::Error::other)?;
             io::copy(&mut File::open(&path)?, &mut writer)?;
         }
     }
@@ -124,5 +149,35 @@ mod tests {
         let mut text = String::new();
         archive.by_name("webapps/x/WEB-INF/classes/a.txt").unwrap().read_to_string(&mut text).unwrap();
         assert_eq!(text, "hello");
+    }
+
+    #[test]
+    fn zip_entry_times_come_from_the_source_files() {
+        // The default DateTime is 1980-01-01; a freshly written file carries the current year,
+        // so anything below 2020 means the mtime was dropped.
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("A.class");
+        std::fs::write(&source, "bytes").unwrap();
+        let zip = dir.path().join("patch.zip");
+        write_zip(&zip, &[ExportFile::new(&source, "a/A.class", true)], &[]).unwrap();
+        let mut archive = zip::ZipArchive::new(File::open(&zip).unwrap()).unwrap();
+        let entry = archive.by_name("a/A.class").unwrap();
+        let year = entry.last_modified().map(|t| t.year()).unwrap_or(0);
+        assert!(year >= 2020, "stamped {year}");
+    }
+
+    #[test]
+    fn directory_zip_entry_times_come_from_the_source_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(pkg.join("lib")).unwrap();
+        let jar = pkg.join("lib/x.jar");
+        std::fs::write(&jar, "jar").unwrap();
+        let zip = dir.path().join("pkg.zip");
+        write_dir_zip(&pkg, &zip).unwrap();
+        let mut archive = zip::ZipArchive::new(File::open(&zip).unwrap()).unwrap();
+        let entry = archive.by_name("lib/x.jar").unwrap();
+        let year = entry.last_modified().map(|t| t.year()).unwrap_or(0);
+        assert!(year >= 2020, "stamped {year}");
     }
 }

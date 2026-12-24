@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   fbipPatchPlan: vi.fn(),
   fbipPatchExport: vi.fn(),
   openDirectory: vi.fn(async () => true),
+  openWithSystemApp: vi.fn(async () => true),
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -20,7 +21,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     },
   };
 });
-vi.mock("@/platform/fileManager", () => ({ openDirectory: mocks.openDirectory }));
+vi.mock("@/platform/fileManager", () => ({
+  openDirectory: mocks.openDirectory,
+  openWithSystemApp: mocks.openWithSystemApp,
+}));
 vi.mock("@/platform/dialog", () => ({ open: vi.fn(async () => null) }));
 
 beforeEach(() => {
@@ -39,7 +43,7 @@ afterEach(() => {
 });
 
 describe("NCC patch dialog", () => {
-  it("opens the patch folder and the folder holding the zip after an export", async () => {
+  it("opens the zip with the system app and the folder holding it after an export", async () => {
     mocks.fbipPatchPlan.mockResolvedValue({
       status: "ok",
       data: [{ path: "/p/arcp/src/client/A.java", module: "arcp", displayPath: "/arcp/src/client/A.java" }],
@@ -58,9 +62,9 @@ describe("NCC patch dialog", () => {
     await waitFor(() => expect(mocks.fbipPatchExport).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(/Exported 3 files to \/out/)).toBeTruthy();
 
-    // The patch itself: the folder the zip was built from (`<name>.zip` and `<name>/`).
+    // The patch itself goes to the system's default archive app (double-click semantics).
     fireEvent.click(await screen.findByRole("button", { name: "Open Patch" }));
-    await waitFor(() => expect(mocks.openDirectory).toHaveBeenCalledWith("/out/patch_补丁_V1_yonyou_x"));
+    await waitFor(() => expect(mocks.openWithSystemApp).toHaveBeenCalledWith("/out/patch_补丁_V1_yonyou_x.zip"));
 
     // The directory holding the zip — navigated into, not revealed (which opens its parent).
     fireEvent.click(await screen.findByRole("button", { name: "Open Patch Folder" }));

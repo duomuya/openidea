@@ -281,6 +281,13 @@ fn copy_file(source: &Path, target: &Path) -> Result<(), String> {
     }
     std::fs::copy(source, target)
         .map_err(|e| format!("Cannot copy {} to {}: {e}", source.display(), target.display()))?;
+    // Keep the source's date on platforms where `fs::copy` does not: the patch zip's
+    // entry times are read from the copied files (Windows' CopyFileEx already does).
+    if let (Ok(time), Ok(file)) =
+        (std::fs::metadata(source).and_then(|m| m.modified()), std::fs::File::options().write(true).open(target))
+    {
+        let _ = file.set_modified(time);
+    }
     Ok(())
 }
 
@@ -357,13 +364,36 @@ fn export_class_file(
     Ok(())
 }
 
+/// The zip timestamp of a source file: its modification time in local civil time (the DOS
+/// timestamp stores local time, which the file managers show), falling back to the format's
+/// 1980 epoch when the file has no readable time. Without this every entry is written as
+/// 1980-01-01 and the extracted files carry that date too.
+fn entry_time(path: &Path) -> zip::DateTime {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| jiff::Timestamp::try_from(time).ok())
+        .map(|time| time.to_zoned(jiff::tz::TimeZone::system()))
+        .and_then(|zoned| {
+            zip::DateTime::from_date_and_time(
+                zoned.year().try_into().ok()?,
+                zoned.month() as u8,
+                zoned.day() as u8,
+                zoned.hour() as u8,
+                zoned.minute() as u8,
+                zoned.second() as u8,
+            )
+            .ok()
+        })
+        .unwrap_or_default()
+}
+
 /// The zip of the patch folder: entries stored uncompressed, paths relative to the folder
 /// (`ZipUtil.toZip`).
 fn zip_dir(dir: &Path, zip_path: &Path) -> Result<usize, String> {
     use zip::write::SimpleFileOptions;
     use zip::{CompressionMethod, ZipWriter};
 
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let mut writer = ZipWriter::new(std::fs::File::create(zip_path).map_err(|e| e.to_string())?);
     let mut count = 0usize;
     let mut stack = vec![(dir.to_path_buf(), String::new())];
@@ -382,6 +412,9 @@ fn zip_dir(dir: &Path, zip_path: &Path) -> Result<usize, String> {
     }
     entries.sort_by(|a, b| a.1.cmp(&b.1));
     for (file, entry_name) in entries {
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Stored)
+            .last_modified_time(entry_time(&file));
         writer.start_file(&entry_name, options).map_err(|e| e.to_string())?;
         let mut input = std::fs::File::open(&file).map_err(|e| e.to_string())?;
         std::io::copy(&mut input, &mut writer).map_err(|e| e.to_string())?;
@@ -932,5 +965,21 @@ mod tests {
             };
             assert!(export(&request, ws.path(), true).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn zip_entry_times_come_from_the_source_files() {
+        // The default DateTime is 1980-01-01; a freshly written file carries the current year,
+        // so anything below 2020 means the mtime was dropped.
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("patch");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("A.java"), "class A {}").unwrap();
+        let zip = dir.path().join("p.zip");
+        zip_dir(&src, &zip).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+        let entry = archive.by_name("A.java").unwrap();
+        let year = entry.last_modified().map(|t| t.year()).unwrap_or(0);
+        assert!(year >= 2020, "stamped {year}");
     }
 }

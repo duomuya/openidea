@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { formatMessage, tx } from "@/platform/i18n";
 import { call, commands, type NccPatchRequest, type PatchPlanRow } from "@/platform/ipc";
 import { open as openFileDialog } from "@/platform/dialog";
-import { openDirectory } from "@/platform/fileManager";
+import { openDirectory, openWithSystemApp } from "@/platform/fileManager";
 import { ipcPath } from "@/platform/paths";
 import { showError } from "@/workbench/messages";
 import { Button, Checkbox, Dialog, Input, Select, T, type SelectOption } from "@/ui";
@@ -17,11 +17,6 @@ import styles from "./Fbip.module.css";
 
 /** Stable empty selection: the plan effect must not re-run when the store is closed. */
 const NO_PATHS: string[] = [];
-
-/** The folder the export writes beside the zip (`<name>.zip` and `<name>/` share it). */
-function patchFolderOf(zipPath: string): string {
-  return zipPath.replace(/\.zip$/i, "");
-}
 
 /** The directory a path is in (both separators, as the dialogs' paths use). */
 function directoryOf(path: string): string {
@@ -647,13 +642,10 @@ export function NccPatchDialog() {
         ) : null}
         {exported ? (
           <div className={styles.buttonRow}>
-            {/* Navigate into the patch folder (its contents) and into the folder that
-                holds the zip — `revealInFileManager` on a directory opens its parent. */}
-            <Button
-              variant="secondary"
-              onClick={() => void openDirectory(patchFolderOf(exported))}
-              aria-label={tx("Open Patch")}
-            >
+            {/* "Open Patch" hands the zip to the system's default archive app (double-click
+                semantics); "Open Patch Folder" navigates into the folder holding the zip —
+                `revealInFileManager` on a directory would open its parent. */}
+            <Button variant="secondary" onClick={() => void openWithSystemApp(exported)} aria-label={tx("Open Patch")}>
               <T>Open Patch</T>
             </Button>
             <Button

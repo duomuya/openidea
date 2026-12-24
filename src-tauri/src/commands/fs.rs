@@ -5,9 +5,9 @@ use ide_host::ops::fs;
 use std::path::PathBuf;
 use tauri::{State, Window};
 
-/// Opens a project file with its default application (Office, PDF readers). The checks run here,
+/// Opens a file with its default application (Office, PDF readers, zip tools). The checks run here,
 /// in the backend, instead of widening the webview's opener permissions: the window must be a
-/// trusted local project and the file must lie inside it.
+/// trusted local project. Any existing file may open — patch exports live outside the project.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
@@ -29,8 +29,7 @@ pub async fn fs_open_with_system(window: Window, state: State<'_, AppState>, pat
 /// *selects* a path inside its parent folder — on Windows revealing a directory opens
 /// its parent — which is why the patch export's "open the patch folder" buttons navigate
 /// instead. The path is an export result the user chose a home for, usually outside the
-/// project, and a directory cannot execute anything, so unlike `fs_open_with_system`
-/// there is no project-bounds check.
+/// project.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]

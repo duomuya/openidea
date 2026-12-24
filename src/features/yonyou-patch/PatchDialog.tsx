@@ -15,7 +15,7 @@ import {
   type SearchMode,
 } from "@/platform/ipc";
 import { open as openFileDialog } from "@/platform/dialog";
-import { openDirectory, revealInFileManager } from "@/platform/fileManager";
+import { openDirectory, openWithSystemApp } from "@/platform/fileManager";
 import { notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { Button, Checkbox, Dialog, Input, Select, Spinner, T } from "@/ui";
@@ -332,9 +332,10 @@ function PatchDialog({ request }: { request: PatchDialogRequest }) {
         key: "yonyouPatch.exported",
         userInitiated: true,
         actions: [
-          { label: tx("Show Patch"), run: () => void revealInFileManager(result.zipPath) },
+          // Hand the zip to the system's default archive app (double-click semantics).
+          { label: tx("Open Patch"), run: () => void openWithSystemApp(result.zipPath) },
           {
-            label: tx("Show Patch Folder"),
+            label: tx("Open Patch Folder"),
             // Reveal only *selects* a path in its parent folder (on Windows it opens the
             // parent of a directory): navigate into the patch folder instead.
             run: () => void openDirectory(result.packageDir ?? directoryOf(result.zipPath)),
