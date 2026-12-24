@@ -53,6 +53,14 @@
   min-width: 220px;
 }
 
+/* Fields fill the space their flex column is given — the input itself has no width of
+   its own, and the rows otherwise end in blank space the box never grows into. */
+.grow > *,
+.grow2 > * {
+  width: 100%;
+  min-width: 0;
+}
+
 .column {
   display: flex;
   flex-direction: column;

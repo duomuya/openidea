@@ -26,19 +26,36 @@ import { openCreateComponentDialog, openCreateModuleDialog, openHomeDialog, open
 
 const CATEGORY = "FBIP";
 
-/** Files an action works on: the menu argument, else the focused selection. */
+/**
+ * Files an action works on: the menu argument, else the active editor's file, else the
+ * project view / changes selection. The project root is the container, not a module: when
+ * it is what is selected (the tree keeps it selected from the moment the project opens,
+ * or the user right-clicks it), the open editor file is the current one instead —
+ * exporting then collects that file's FBIP module rather than every file of the project
+ * under the root's name. An explicit selection of a module folder is honored as is.
+ */
 function actionPaths(arg: unknown): string[] {
-  if (typeof arg === "string" && arg) return [arg];
-  if (Array.isArray(arg)) {
-    const paths = arg.filter((value): value is string => typeof value === "string" && value !== "");
-    if (paths.length) return paths;
-  }
-  const project = projectViewSelection();
-  if (project.length) return project;
-  const changes = changesViewSelection();
-  if (changes.length) return changes;
   const editorPath = getContext().editorPath;
-  return typeof editorPath === "string" ? [editorPath] : [];
+  const editor = typeof editorPath === "string" && editorPath ? [editorPath] : [];
+  const root = (useProject.getState().project?.root ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const isProjectRoot = (p: string) =>
+    !!root && p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() === root.toLowerCase();
+  const fromArg =
+    typeof arg === "string" && arg
+      ? [arg]
+      : Array.isArray(arg)
+        ? arg.filter((value): value is string => typeof value === "string" && value !== "")
+        : [];
+  if (fromArg.length) {
+    if (fromArg.length === 1 && isProjectRoot(fromArg[0]!) && editor.length && !isProjectRoot(editor[0]!))
+      return editor;
+    return fromArg;
+  }
+  if (editor.length) return editor;
+  const project = projectViewSelection();
+  if (project.length && !project.every(isProjectRoot)) return project;
+  const changes = changesViewSelection();
+  return changes.length ? changes : project;
 }
 
 function withPaths(run: (paths: string[]) => void | Promise<void>) {
@@ -82,6 +99,12 @@ function launchShape(c: RunConfig): string {
   return `${c.kind}:${c.args.includes("${classpath}") ? "ph" : "x"}:${starter}`;
 }
 
+/** The VM options of a JVM command line (`java <options> -cp …`): the arguments before `-cp`. */
+function vmOptionsOf(c: RunConfig): string[] {
+  const cp = c.args.indexOf("-cp");
+  return cp > 0 ? c.args.slice(0, cp) : [];
+}
+
 /**
  * A generated configuration whose launch shape changed (the old ones carried the plugin's
  * `StartDirectServer` with a full-home classpath, or `uap.hotwebs` with a directory path
@@ -89,13 +112,15 @@ function launchShape(c: RunConfig): string {
  * configuration with the fresh one. A configuration of the same shape keeps the user's
  * edits — comparing the shape, not the kind alone, so the NCStarter launch is not
  * replaced every start and the direct-debug launch is not mistaken for the old
- * StartDirectServer one.
+ * StartDirectServer one. A configuration that lost its VM options is replaced too: saving
+ * the form before the params carried them rebuilt the command line without them.
  */
 async function repairStaleLaunchConfig(fresh: RunConfig): Promise<void> {
   const saved = useRun.getState().configs.find((c) => c.id === fresh.id);
   if (!saved) return;
   const stale =
     launchShape(saved) !== launchShape(fresh) ||
+    (vmOptionsOf(fresh).length > 0 && vmOptionsOf(saved).length === 0) ||
     saved.args.some((a) => a.startsWith("-Duap.hotwebs=") && /[\\/]/.test(a.slice("-Duap.hotwebs=".length)));
   if (!stale) return;
   await saveUserConfigs(

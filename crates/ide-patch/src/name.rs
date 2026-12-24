@@ -68,12 +68,12 @@ fn push_segment(name: &mut String, value: &str) {
     }
 }
 
-/// `patch_fbip{version}_{14 digits}_{jira}_{remark}_{developer}`.
+/// `patch_fbip{version}_{17 digits}_{jira}_{remark}_{developer}`.
 pub fn fbip(stamp: Stamp, input: &PatchNameInput) -> String {
     let mut name = String::from("patch_fbip");
     name.push_str(&input.version);
     name.push('_');
-    name.push_str(&stamp.compact_minutes());
+    name.push_str(&stamp.compact_millis());
     push_segment(&mut name, &input.jira);
     push_segment(&mut name, &input.remark);
     push_segment(&mut name, &input.developer);
@@ -103,9 +103,10 @@ pub fn idoc_frontend_folder(stamp: Stamp, input: &PatchNameInput) -> String {
     name
 }
 
-/// `source_export_{12 digits}`, the sources export's default zip name.
+/// `source_export_{17 digits}`, the sources export's default zip name (to the millisecond,
+/// so two exports within one minute never overwrite each other).
 pub fn sources(stamp: Stamp) -> String {
-    format!("source_export_{}", stamp.compact_minutes())
+    format!("source_export_{}", stamp.compact_millis())
 }
 
 #[cfg(test)]
@@ -124,8 +125,8 @@ mod tests {
     #[test]
     fn fbip_joins_the_version_without_a_separator() {
         let name = fbip(Stamp::fixed(), &input("82", "NC-1", "fix", "xjm"));
-        assert_eq!(name, "patch_fbip82_202612160905_NC-1_fix_xjm");
-        assert_eq!(fbip(Stamp::fixed(), &PatchNameInput::default()), "patch_fbip_202612160905");
+        assert_eq!(name, "patch_fbip82_20261216090507042_NC-1_fix_xjm");
+        assert_eq!(fbip(Stamp::fixed(), &PatchNameInput::default()), "patch_fbip_20261216090507042");
     }
 
     #[test]
@@ -135,12 +136,12 @@ mod tests {
     }
 
     #[test]
-    fn frontend_folder_is_marked_and_sources_use_minutes() {
+    fn frontend_folder_is_marked_and_sources_use_millis() {
         assert_eq!(
             idoc_frontend_folder(Stamp::fixed(), &input("", "", "", "xjm")),
             "YGD_20261216090507042_前端补丁_xjm"
         );
-        assert_eq!(sources(Stamp::fixed()), "source_export_202612160905");
+        assert_eq!(sources(Stamp::fixed()), "source_export_20261216090507042");
         assert_eq!(Stamp::fixed().readable(), "2026-12-16 09:05:07");
     }
 }

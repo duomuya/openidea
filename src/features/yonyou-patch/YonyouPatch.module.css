@@ -130,6 +130,14 @@
   flex: 1;
 }
 
+/* Fields fill the space their flex column is given — the input itself has no width of
+   its own, and the rows otherwise end in blank space the box never grows into. */
+.control > *,
+.searchControl > * {
+  width: 100%;
+  min-width: 0;
+}
+
 .field > .control:first-of-type {
   flex: 2;
 }

@@ -307,6 +307,24 @@ fn jvm_launch(id: &str, name: &str, home: String, hotwebs: String, command: Stri
     let mut params = BTreeMap::new();
     // Java 8 (the Home's ufjdk) has no @argfile: the classpath shrinks to a JAR manifest.
     params.insert("shortenCommandLine".to_owned(), "jarmanifest".to_owned());
+    // The run configuration's form edits these params and rebuilds the command line from
+    // them when saved (jvmTypes.ts's Application fields): without them the form showed no
+    // main class or VM options, and saving dropped both. They mirror the arguments exactly.
+    let main_class = args.last().cloned().unwrap_or_default();
+    let cp_index = args.iter().position(|a| a == "-cp");
+    let vm_options = match cp_index {
+        Some(i) => args[..i].iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" "),
+        None => String::new(),
+    };
+    params.insert("mainClass".to_owned(), main_class);
+    params.insert("vmOptions".to_owned(), vm_options);
+    params.insert("programArgs".to_owned(), String::new());
+    params.insert("classpath".to_owned(), CLASSPATH_PLACEHOLDER.to_owned());
+    params.insert("module".to_owned(), ".".to_owned());
+    // Keep the resolved launcher (e.g. the Home's ufjdk) when it is not plain `java`.
+    if !command.eq_ignore_ascii_case("java") && !command.eq_ignore_ascii_case("java.exe") {
+        params.insert("executable".to_owned(), command.clone());
+    }
     FbipLaunch {
         id: id.to_owned(),
         name: name.to_owned(),
@@ -319,6 +337,18 @@ fn jvm_launch(id: &str, name: &str, home: String, hotwebs: String, command: Stri
         module: String::new(),
         params,
     }
+}
+
+/// One argument as `formatArgs` writes it for the VM options field: quoted only when it
+/// holds whitespace or quote characters (the shell-style quoting `parseArgs` reads back).
+fn quote_arg(arg: &str) -> String {
+    if arg.is_empty() {
+        return "''".to_owned();
+    }
+    if arg.contains(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '\\' | '$' | '`')) {
+        return format!("'{}'", arg.replace('\'', r"'\''"));
+    }
+    arg.to_owned()
 }
 
 #[cfg(test)]
@@ -402,6 +432,31 @@ mod tests {
         // The plugin's ServerRunConfiguration env set.
         assert_eq!(launch.env.get("IDEA_FIELD_NC_HOME").map(String::as_str), Some(launch.cwd.as_str()));
         assert_eq!(launch.env.get("IDEA_FIELD_HOTWEBS").map(String::as_str), Some("nccloud,fs,fbip"));
+    }
+
+    #[test]
+    fn jvm_launch_fills_the_run_form_params() {
+        let home = home_with_jar();
+        let launch = middleware_debug_launch(home.path()).unwrap();
+        // The form edits these and rebuilds the command line from them on save: they must
+        // mirror the arguments, or the form shows no main class and saving drops the VM options.
+        assert_eq!(launch.params.get("mainClass").map(String::as_str), Some("ufmiddle.start.tomcat.StartDirectServer"),);
+        let vm = launch.params.get("vmOptions").cloned().unwrap_or_default();
+        assert!(vm.contains("-Dnc.server.location="), "{vm}");
+        assert!(vm.contains("-Duap.hotwebs=nccloud,fs,fbip"), "{vm}");
+        assert!(!vm.contains("-cp"), "{vm}");
+        assert_eq!(launch.params.get("programArgs").map(String::as_str), Some(""));
+        assert_eq!(launch.params.get("classpath").map(String::as_str), Some("${classpath}"));
+        assert_eq!(launch.params.get("module").map(String::as_str), Some("."));
+        // The resolved launcher survives a save round-trip.
+        assert_eq!(launch.params.get("executable").map(String::as_str), Some(launch.command.as_str()));
+    }
+
+    #[test]
+    fn quote_arg_matches_the_forms_quoting() {
+        assert_eq!(quote_arg("-Dnc.runMode=develop"), "-Dnc.runMode=develop");
+        assert_eq!(quote_arg(""), "''");
+        assert_eq!(quote_arg("-Da=b c"), "'-Da=b c'");
     }
 
     #[test]

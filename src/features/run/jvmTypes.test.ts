@@ -35,7 +35,8 @@ const { parseArgs } = await import("./configs");
 const { debugWithAgent, jdwpLaunch } = await import("./javaDebug");
 const { applicationType, jarApplicationType, gradleJvmArgs, joinPropertyArgs, springBootType } =
   await import("./jvmTypes");
-const { formParams, newConfigOfType, registerBuiltinTypes, typeFor, withParams } = await import("./types");
+const { formParams, missingParams, newConfigOfType, registerBuiltinTypes, typeFor, withParams } =
+  await import("./types");
 
 const REPORTER_VM = "-Ddemo.flag=on --add-opens java.base/java.lang=ALL-UNNAMED";
 
@@ -247,7 +248,56 @@ describe("configurations saved or detected as a raw command line", () => {
       params: { mainClass: "a.App", vmOptions: "-Xss2m" },
       args: ["-Xss2m", "-cp", "${classpath}", "a.App"],
     });
-    expect(formParams(c)).toEqual({ mainClass: "a.App", vmOptions: "-Xss2m" });
+    // The stored values win; the derived ones fill what the stored params lack.
+    expect(formParams(c)).toEqual({
+      mainClass: "a.App",
+      vmOptions: "-Xss2m",
+      programArgs: "",
+      classpath: "${classpath}",
+    });
+  });
+
+  it("fills a generated configuration's incomplete params from its command line", () => {
+    // The FBIP middleware's direct debug launch as the host stored it: only shortenCommandLine.
+    const generated = cfg({
+      kind: "application",
+      command: "F:/devtools/java8/bin/java.exe",
+      args: [
+        "-Dnc.runMode=develop",
+        "-Dnc.server.location=F:/yonyou_home/8.1",
+        "-cp",
+        "${classpath}",
+        "ufmiddle.start.tomcat.StartDirectServer",
+      ],
+      params: { shortenCommandLine: "jarmanifest" },
+      module: "",
+    });
+    const params = formParams(generated)!;
+    expect(params).toMatchObject({
+      mainClass: "ufmiddle.start.tomcat.StartDirectServer",
+      vmOptions: "-Dnc.runMode=develop -Dnc.server.location=F:/yonyou_home/8.1",
+      programArgs: "",
+      classpath: "${classpath}",
+      shortenCommandLine: "jarmanifest",
+    });
+    // Saving the form rebuilds exactly the command line that runs — the VM options and the
+    // launcher must survive the round-trip.
+    const saved = withParams(generated, params);
+    expect(saved.args).toEqual(generated.args);
+    expect(saved.command).toBe(generated.command);
+  });
+
+  it("requires the main class only when the command line names none", () => {
+    const generated = cfg({
+      kind: "application",
+      args: ["-cp", "${classpath}", "ufmiddle.start.tomcat.StartDirectServer"],
+      params: { shortenCommandLine: "jarmanifest" },
+    });
+    // A generated launch carries its main class in the arguments: no "Main class is required".
+    expect(missingParams(generated, typeFor("application"))).toEqual({});
+    // A blank Application configuration still requires one.
+    const blank = newConfigOfType(applicationType, []);
+    expect(missingParams(blank, typeFor("application"))).toHaveProperty("mainClass");
   });
 });
 

@@ -92,7 +92,13 @@ export interface RunConfigTypeField {
   loadOptions?(value: string): Promise<ReadonlyArray<{ value: string; label: string; detail?: string }>>;
   /** Values offered while typing (e.g. the scripts of detected configurations). */
   suggestions?(configs: readonly RunConfig[], params: Readonly<Record<string, string>>): string[];
-  required?: boolean;
+  /**
+   * The field must have a value. A function decides from the form's params and the
+   * configuration being edited — the main class of a JVM configuration is required only
+   * when its command line does not already name one (a generated launch like the FBIP
+   * middleware's carries its main class in the arguments).
+   */
+  required?: boolean | ((params: Readonly<Record<string, string>>, config: RunConfig) => boolean);
   visible?(params: Readonly<Record<string, string>>): boolean;
   /**
    * An `output` field's text; for a `select`, the value it shows when that is worked out

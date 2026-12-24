@@ -685,21 +685,29 @@ export const isDebugOnly = (c: Pick<RunConfig, "kind">, type = typeFor(c.kind)) 
 export function formParams(config: RunConfig, type = typeForConfig(config)): Record<string, string> | null {
   if (!type) return null;
   if (type.customForm) return { ...(config.params ?? {}) };
-  if (config.params && Object.keys(config.params).length && (type.id !== "go" || config.params.goKind))
-    return { ...config.params };
   if (type.id === COMPOUND) return {};
   // No command line to fall back to: the form stays, and an emptied field shows as required.
   if (type.debugOnly || type.noProcess) return { ...config.params };
   const derived = type.paramsFrom?.(config);
-  if (!derived) return null;
-  // Only when the form reproduces exactly what runs today.
-  const line = type.commandLine(derived);
-  if (!line) return null;
-  if (type.id === "go") return derived;
-  const sameCwd = !type.ownsWorkingDirectory || (line.cwd ?? null) === (config.cwd ?? null);
-  return line.command === config.command && formatArgs(line.args) === formatArgs(config.args) && sameCwd
-    ? derived
-    : null;
+  if (derived) {
+    const line = type.commandLine(derived);
+    // Only when the form reproduces exactly what runs today (Go's line is built from its kind).
+    if (line) {
+      const sameCwd = !type.ownsWorkingDirectory || (line.cwd ?? null) === (config.cwd ?? null);
+      if (
+        type.id === "go" ||
+        (line.command === config.command && formatArgs(line.args) === formatArgs(config.args) && sameCwd)
+      )
+        // The configuration's own params win, but the derived ones fill what they lack: a
+        // generated configuration (the FBIP middleware's direct debug) carries only e.g.
+        // `shortenCommandLine`, and without the merge the form showed no main class or VM
+        // options — and saving rebuilt the command line without them.
+        return { ...derived, ...(config.params ?? {}) };
+    }
+  }
+  if (config.params && Object.keys(config.params).length && (type.id !== "go" || config.params.goKind))
+    return { ...config.params };
+  return null;
 }
 
 /** `config` with `params` and the command line (and stop command) they produce. */
@@ -766,7 +774,8 @@ export function missingParams(config: RunConfig, type = typeFor(config.kind)): R
   for (const f of type.fields) {
     if (f.control === "output" || !(f.visible?.(params) ?? true)) continue;
     const value = params[f.key]?.trim() ?? "";
-    if (f.required && !value) out[f.key] = `${f.label} is required`;
+    const required = typeof f.required === "function" ? f.required(params, config) : f.required;
+    if (required && !value) out[f.key] = `${f.label} is required`;
     else if (value && f.validate) {
       const error = f.validate(value, params);
       if (error) out[f.key] = error;

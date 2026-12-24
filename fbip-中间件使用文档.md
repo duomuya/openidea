@@ -11,7 +11,7 @@
 - **直接调试 FBIP 中间件**：与 IDEA 插件 `ServerDebugAction` 一致——`ufmiddle.start.tomcat.StartDirectServer`（或 Home 的 `core.jar` 里的 `wj` 变体）作为 application 配置，classpath 取模块 `${classpath}`（「更新 Home 类路径」注册的库），`uap.hotwebs=nccloud,fs,fbip`（webapp 名单而非目录），`shortenCommandLine=jarmanifest`。java-debug 直接拉起这个 JVM 并从第一条指令就挂上调试器——单会话、无需先运行，Stop 即停服务。这是 IDEA 里「直接调试」的姿势。
 - **启动 FBIP 重量端**：`JStarter`，地址取 `prop.xml` 的 domain。
 - **就绪检测**：启动时通知「正在启动」，后台轮询 `http://127.0.0.1:<端口>/fbip/resources/uap/rbac/login/main/index.html`，返回 200 后通知「已就绪」并给出地址；15 分钟未就绪提示查日志。
-- **运行配置持久化**：启动保存 `application:fbip:middleware` / `application:fbip:client` 运行配置（只存一次，改过的参数下次沿用），可在运行配置里编辑 VM 参数。
+- **运行配置持久化**：启动保存 `application:fbip:middleware` / `application:fbip:client` 运行配置（只存一次，改过的参数下次沿用），可在运行配置里编辑 VM 参数。配置表单会自动填好主类与 VM 参数（2026-12-24 修复：此前表单为空、且保存会丢掉 VM 参数——若旧配置已损坏，下次启动会自动修复）。
 
 ## 代码位置
 
@@ -31,6 +31,7 @@
 ## 常见问题
 
 - **URL 一直转圈**：中间件还在启动（模块部署 + Tomcat 需几分钟），等「已就绪」通知再访问；或看运行控制台输出。
+- **启动报 `Failed to load ESAPI.properties as a classloader resource`**：运行配置的 VM 参数（含 `-Dorg.owasp.esapi.resources`）被丢掉了——旧版本表单保存的 bug，已修复且下次启动自动修复配置；服务器仍能启动，此错不致命。
 - **调试报 "Unauthenticated Java debug sessions are disabled"**：旧版 java-debug（<0.60.1）不接受 v2 会话，jdtls 启动参数需带 `-Djava.debug.allowUnauthenticatedLoopback=true`（本仓库已在 `ide-sdk/src/jdtls.rs` 默认加上）。
 - **jdtls 报 "Timed out waiting for client connection on legacy loopback debug session"**：调试会话连接窗口问题，已修（`updateDebugSettings` 前移 + `java.debug.dap.handshakeTimeoutMs=120000`）。
 - **WebView2 报找不到运行时**：环境变量 `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` 指向了被更新清理的旧版本目录，清空该变量即可。

@@ -12,9 +12,9 @@ describe("patch names", () => {
     );
     expect(previewName("idoc", input(), stamp)).toBe("YGD_20261216090507042");
     expect(previewName("fbip", input("82", "NC-1", "fix", "xjm"), stamp)).toBe(
-      "patch_fbip82_202612160905_NC-1_fix_xjm",
+      "patch_fbip82_20261216090507042_NC-1_fix_xjm",
     );
-    expect(previewName("sources", input(), stamp)).toBe("source_export_202612160905");
+    expect(previewName("sources", input(), stamp)).toBe("source_export_20261216090507042");
     expect(frontendFolderName(input("", "", "", "xjm"), stamp)).toBe("YGD_20261216090507042_前端补丁_xjm");
   });
 

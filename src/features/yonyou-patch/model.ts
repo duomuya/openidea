@@ -112,11 +112,13 @@ export function compactStamp(date: Date, millis: boolean): string {
 
 /** The patch name the dialog previews; the export uses the backend's same rule. */
 export function previewName(kind: ExportKind, input: PatchNameInput, stamp = new Date()): string {
-  if (kind === "sources") return `source_export_${minuteStamp(stamp)}`;
+  // Millisecond stamps, as the backend builds them (name.rs): two exports within one
+  // minute must not overwrite each other.
+  if (kind === "sources") return `source_export_${compactStamp(stamp, true)}`;
   if (kind === "fbip") {
     return [
       "patch_fbip" + input.version.trim(),
-      minuteStamp(stamp),
+      compactStamp(stamp, true),
       input.jira.trim(),
       input.remark.trim(),
       input.developer.trim(),

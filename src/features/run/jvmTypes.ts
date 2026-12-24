@@ -140,7 +140,10 @@ function jvmApplicationType(spring: boolean): RunConfigTypeContribution {
         key: "mainClass",
         label: "Main class",
         mono: true,
-        required: true,
+        // Required unless the command line already names one — a generated launch (the FBIP
+        // middleware's StartDirectServer, the heavy client's JStarter) carries its main
+        // class in the arguments, and the form must not block editing the other fields.
+        required: (_params, config) => !parseJavaArgs(config.args).mainClass,
         placeholder: "e.g. com.example.Application",
         suggestions: mainClasses,
       },
