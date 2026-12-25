@@ -15,7 +15,7 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("proj");
         std::fs::create_dir_all(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let cache = dir.path().join("cache");
         let f = Self { _dir: dir, root, cache };
         for (rel, text) in files {
@@ -213,6 +213,13 @@ fn counts_file_extensions_most_common_first() {
 }
 
 #[test]
+fn file_extensions_cover_nested_folders_and_take_the_last_one() {
+    let fx = Fixture::new(&[("src/drivers/display.pio", ""), ("blink.pio.txt", ""), ("target/generated.uf2", "")]);
+    let found: Vec<String> = fx.open().file_extensions().into_iter().map(|c| c.extension).collect();
+    assert_eq!(found, ["pio", "txt"]);
+}
+
+#[test]
 fn file_ranking_is_idea_like() {
     let fx = sample();
     let idx = fx.open();
@@ -391,7 +398,7 @@ fn recent_files_skip_deleted_files_but_keep_virtual_documents() {
 fn recent_files_keep_files_outside_the_project() {
     let fx = sample();
     let scratches = tempfile::tempdir().unwrap();
-    let scratch = dunce::canonicalize(scratches.path()).unwrap().join("generated-requests.http");
+    let scratch = ide_core::canonicalize(scratches.path()).unwrap().join("generated-requests.http");
     std::fs::write(&scratch, "GET http://localhost\n").unwrap();
     let app = fx.root.join("web/app.py");
     {
@@ -405,6 +412,70 @@ fn recent_files_keep_files_outside_the_project() {
     assert_eq!(idx.recent_files(), vec![scratch.clone(), app.clone()], "persisted by absolute path");
     idx.remove_recent(&scratch);
     assert_eq!(idx.recent_files(), vec![app]);
+}
+
+/// Writes `text` with a set modification time, so two files can match in size and time.
+pub(crate) fn write_at(path: &Path, text: &str, modified: std::time::SystemTime) {
+    std::fs::write(path, text).unwrap();
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(modified).unwrap();
+}
+
+/// The names of the symbols indexed for `path`.
+pub(crate) fn symbol_names(data: &crate::data::IndexData, path: &Path) -> Vec<String> {
+    data.get(path).map_or_else(Vec::new, |e| data.symbols_of(e).map(|s| s.name.to_owned()).collect())
+}
+
+/// A file whose name is not UTF-8 and one really named with U+FFFD, which both are shown as,
+/// of equal size and time. Only the first line can tell the language of an unreadable name.
+#[cfg(target_os = "linux")]
+fn unreadable_twins() -> (Fixture, PathBuf, PathBuf) {
+    use std::os::unix::ffi::OsStrExt;
+    let fx = Fixture::new(&[]);
+    let unreadable = fx.root.join(OsStr::from_bytes(b"bad-\xff.py"));
+    let readable = fx.root.join("bad-\u{fffd}.py");
+    let time = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    write_at(&unreadable, "#!/usr/bin/env python3\ndef lossy(): pass\n", time);
+    write_at(&readable, "#!/usr/bin/env python3\ndef plain(): pass\n", time);
+    (fx, unreadable, readable)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unreadable_twins_keep_their_own_symbols_across_starts() {
+    let (fx, unreadable, readable) = unreadable_twins();
+    for start in ["first", "second", "database only"] {
+        if start == "database only" {
+            std::fs::remove_file(fx.cache.join("index.snapshot")).unwrap();
+        }
+        let idx = fx.open();
+        let data = idx.shared.data.read();
+        assert_eq!(symbol_names(&data, &unreadable), ["lossy"], "{start} start");
+        assert_eq!(symbol_names(&data, &readable), ["plain"], "{start} start");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn deleting_an_unreadable_twin_keeps_the_other_files_record() {
+    let (fx, unreadable, _) = unreadable_twins();
+    let idx = fx.open();
+    std::fs::remove_file(&unreadable).unwrap();
+    idx.update(&[], &[unreadable]);
+    assert!(idx.wait_idle(WAIT));
+    let records = idx.shared.store.as_ref().unwrap().load().unwrap();
+    let kept: Vec<_> = records.iter().map(|(key, rec)| (key.as_str(), rec.symbols[0].name.as_str())).collect();
+    assert_eq!(kept, [("bad-\u{fffd}.py", "plain")]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn recent_files_never_show_an_unreadable_file_as_its_twin() {
+    let (fx, unreadable, _) = unreadable_twins();
+    let idx = fx.open();
+    idx.mark_recent(&unreadable);
+    assert!(idx.wait_idle(WAIT));
+    drop(idx);
+    assert!(fx.open().recent_files().is_empty());
 }
 
 #[test]
@@ -890,6 +961,37 @@ fn symbols_named_any_resolves_directory_case_aliases() {
 }
 
 #[test]
+fn symbols_named_any_handles_long_names_duplicates_and_large_batches() {
+    let long_name = "VeryLongSymbolIdentifierExceedingSixtyFourCharactersForLengthBitsetCoverage";
+    assert!(long_name.len() > 64);
+    let mut source = format!("struct {long_name};\n");
+    for i in 0..60 {
+        source.push_str(&format!("fn sym_{i}() {{}}\n"));
+    }
+    let fixture = Fixture::new(&[
+        ("app/sub/a.rs", source.as_str()),
+        ("app/sub/b.rs", &format!("struct {long_name};\nfn sym_0() {{}}\nfn sym_0() {{}}\n")),
+        ("app/sub2/c.rs", &format!("struct {long_name};\nfn sym_0() {{}}\n")),
+    ]);
+    let idx = fixture.open();
+    let sub = fixture.root.join("app/sub");
+    assert!(idx.symbols_named_any(&[], &sub, 10).is_empty());
+    assert!(idx.symbols_named_any(&["sym_0".to_string()], &sub, 0).is_empty());
+
+    let mut names: Vec<String> = (0..60).map(|i| format!("sym_{i}")).collect();
+    names.push(long_name.to_string());
+    names.push("sym_0".to_string()); // duplicate
+    names.push("missing_name".to_string());
+    // Trailing slash and boundary check: `app/sub/` must not match `app/sub2/`.
+    let sub_with_slash = PathBuf::from(format!("{}/", sub.display()));
+    let found = idx.symbols_named_any(&names, &sub_with_slash, 2);
+    assert!(found.iter().all(|m| m.rel_path.starts_with("app/sub/")));
+    assert_eq!(found.iter().filter(|m| m.name == long_name).count(), 2);
+    assert_eq!(found.iter().filter(|m| m.name == "sym_0").count(), 2);
+    assert_eq!(found.len(), 60 + 1 + 2);
+}
+
+#[test]
 fn inheritance_reports_python_classes_and_their_bases() {
     let f = Fixture::new(&[(
         "app.py",
@@ -927,7 +1029,7 @@ fn content_roots_and_excludes_change_without_reopening() {
     assert!(idx.wait_idle(WAIT));
     assert_eq!(files(&idx, "lib.rs"), ["shared-lib/src/lib.rs"]);
     let gamma = &idx.find_symbols("gamma", SymbolFilter::All, 5)[0];
-    assert_eq!(gamma.path, dunce::canonicalize(shared.join("src/lib.rs")).unwrap());
+    assert_eq!(gamma.path, ide_core::canonicalize(shared.join("src/lib.rs")).unwrap());
 
     // Files created in a content root are picked up incrementally.
     std::fs::write(shared.join("src/more.rs"), "fn delta() {}\n").unwrap();
@@ -1584,6 +1686,44 @@ fn reconciling_a_root_change_lists_only_that_folder() {
     assert!(files(&idx, "Unreported").is_empty(), "known subfolders are not re-walked");
 }
 
+/// The same for a folder with files and no subfolders, as most Java packages are.
+#[test]
+fn reconciling_a_folder_without_subfolders_finds_what_changed_in_it() {
+    let fx = sample();
+    fx.write("pkg/A.java", "class A {}\n");
+    fx.write("pkg/Gone.java", "class Gone {}\n");
+    fx.write("more/B.java", "class B {}\n");
+    let replaced = fx.write("replaced/Old.java", "class Old {}\n");
+    fx.write("replaced/Unreported.java", "class Unreported {}\n");
+    fx.write("expanded", "x\n");
+    let idx = fx.open();
+
+    // Behind the index's back, next to the one reported file.
+    std::fs::remove_file(fx.root.join("pkg/Gone.java")).unwrap();
+    fx.write("pkg/Unlisted.java", "class Unlisted {}\n");
+    let changed = fx.write("pkg/A.java", "class Renamed {}\n");
+    let more = fx.write("more/B.java", "class Changed {}\n");
+    fx.write("more/sub/deep/Fresh.java", "class Fresh {}\n");
+    // Its folder is a file now; only one of the files that were in it is reported.
+    std::fs::remove_dir_all(fx.root.join("replaced")).unwrap();
+    fx.write("replaced", "x\n");
+    // And the other way round.
+    std::fs::remove_file(fx.root.join("expanded")).unwrap();
+    let inside = fx.write("expanded/Inside.java", "class Inside {}\n");
+    idx.update(&[changed, more, inside], &[replaced]);
+    assert!(idx.wait_idle(WAIT));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(idx.wait_idle(WAIT));
+
+    assert!(symbols(&idx, "Renamed", SymbolFilter::All).contains(&"Renamed".to_owned()));
+    assert!(files(&idx, "Unlisted").contains(&"pkg/Unlisted.java".to_owned()), "the folder is listed");
+    assert!(files(&idx, "Fresh").contains(&"more/sub/deep/Fresh.java".to_owned()), "a new subfolder is walked");
+    assert!(files(&idx, "Gone.java").is_empty(), "a vanished file is dropped");
+    assert!(files(&idx, "replaced").contains(&"replaced".to_owned()), "a file in a folder's place is found");
+    assert!(!files(&idx, "Unreported").contains(&"replaced/Unreported.java".to_owned()), "and what was in it dropped");
+    assert_eq!(files(&idx, "expanded"), ["expanded/Inside.java"], "a file a folder replaced is dropped");
+}
+
 #[test]
 fn narrowing_excludes_via_set_scope_prunes_without_full_rescan() {
     let fx = sample();
@@ -1615,11 +1755,139 @@ fn narrowing_excludes_via_set_scope_prunes_without_full_rescan() {
     assert!(files(&idx, "Unreported").is_empty(), "pruning must not walk the project");
     assert!(files(&idx, "main.rs").contains(&"src/main.rs".to_owned()), "other files stay indexed");
 
-    // Widening excludes back still triggers a full rescan so previously excluded files return.
+    // Dropping the one-path exclude walks that folder again, not the project.
     assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into(), "**/target".into()]));
     assert!(idx.wait_idle(WAIT));
     assert!(files(&idx, "gen.rs").contains(&"build/gen.rs".to_owned()));
     assert!(symbols(&idx, "generated_artifact", SymbolFilter::All).contains(&"generated_artifact".to_owned()));
+    assert!(files(&idx, "Unreported").is_empty(), "reopening one folder must not walk the project");
+
+    // Dropping a pattern can let files back in anywhere: that still walks the project.
+    assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into()]));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "Unreported").contains(&"src/order/Unreported.java".to_owned()));
+}
+
+#[test]
+fn reopening_and_adding_one_path_excludes_together_walks_only_the_reopened_folder() {
+    let fx = sample();
+    fx.write("build/gen.rs", "pub fn generated_artifact() {}\n");
+    fx.write("out/kept.rs", "pub fn kept_output() {}\n");
+    let idx = fx.open();
+    assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into(), "**/target".into(), "/build".into()]));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "gen.rs").is_empty());
+    fx.write("src/order/Unreported.java", "class Unreported {}\n");
+
+    // One build folder leaves the excludes (`mvn clean`) as another one joins them.
+    assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into(), "**/target".into(), "/out".into()]));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "gen.rs").contains(&"build/gen.rs".to_owned()));
+    assert!(files(&idx, "kept.rs").is_empty(), "the newly excluded folder is pruned");
+    assert!(files(&idx, "Unreported").is_empty(), "the project is not walked");
+
+    // A folder that no longer exists leaves nothing to walk.
+    std::fs::remove_dir_all(fx.root.join("out")).unwrap();
+    assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into(), "**/target".into()]));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "Unreported").is_empty());
+    assert!(files(&idx, "main.rs").contains(&"src/main.rs".to_owned()));
+}
+
+#[cfg(unix)]
+#[test]
+fn reopening_a_folder_walks_the_project_when_a_content_root_now_resolves_elsewhere() {
+    let fx = sample();
+    let outside = tempfile::tempdir().unwrap();
+    let outside = ide_core::canonicalize(outside.path()).unwrap();
+    for (dir, name) in [("v1", "OldShared"), ("v2", "NewShared")] {
+        std::fs::create_dir_all(outside.join(dir).join("src")).unwrap();
+        std::fs::write(outside.join(dir).join(format!("src/{name}.java")), format!("class {name} {{}}\n")).unwrap();
+    }
+    let link = outside.join("current");
+    std::os::unix::fs::symlink(outside.join("v1"), &link).unwrap();
+    let idx = fx.open();
+    let excludes = |build: bool| {
+        let mut e = vec!["**/node_modules".to_owned(), "**/target".to_owned()];
+        if build {
+            e.push("/build".to_owned());
+        }
+        e
+    };
+    assert!(idx.set_scope(vec![link.clone()], excludes(true)));
+    assert!(idx.wait_idle(WAIT));
+    assert!(!files(&idx, "OldShared").is_empty());
+
+    // Same settings, but the content root now points at another folder.
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(outside.join("v2"), &link).unwrap();
+    assert!(idx.set_scope(vec![link.clone()], excludes(false)));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "OldShared").is_empty());
+    assert!(!files(&idx, "NewShared").is_empty());
+}
+
+/// Two content roots resolve to one folder; the first one's own excludes apply there. When it
+/// moves into the project, the folder is walked under the second one's rules: what only the
+/// first excluded comes back, whether the project's excludes widen or tighten meanwhile.
+#[cfg(unix)]
+#[test]
+fn a_folder_walked_under_another_content_roots_rules_gets_back_what_they_no_longer_exclude() {
+    for widen in [true, false] {
+        let fx = sample();
+        let outside = tempfile::tempdir().unwrap();
+        let shared = ide_core::canonicalize(outside.path()).unwrap().join("shared");
+        std::fs::create_dir_all(shared.join("generated")).unwrap();
+        std::fs::write(shared.join("generated/Foo.java"), "class Foo {}\n").unwrap();
+        let a = ide_core::canonicalize(outside.path()).unwrap().join("a");
+        std::os::unix::fs::symlink(&shared, &a).unwrap();
+        let idx = fx.open();
+        let project = |extra: &str| {
+            let mut e = vec!["**/node_modules".to_owned(), "**/target".to_owned(), "/build".to_owned()];
+            if !extra.is_empty() {
+                e.push(extra.to_owned());
+            }
+            e
+        };
+        let roots = IndexRoots {
+            include_root: true,
+            folders: vec![a.clone(), shared.clone()],
+            excludes: [(a.clone(), vec!["/generated".to_owned()])].into(),
+        };
+        assert!(idx.set_scope(roots.clone(), project("")));
+        assert!(idx.wait_idle(WAIT));
+        assert!(files(&idx, "Foo").is_empty(), "the first root's own exclude applies");
+
+        // `a` now points into the project, so `shared` is walked under the project's excludes.
+        std::fs::remove_file(&a).unwrap();
+        std::os::unix::fs::symlink(fx.root.join("src"), &a).unwrap();
+        let excludes =
+            if widen { project("").into_iter().filter(|e| e != "/build").collect() } else { project("/docs") };
+        assert!(idx.set_scope(roots, excludes));
+        assert!(idx.wait_idle(WAIT));
+        assert!(!files(&idx, "Foo").is_empty(), "widen: {widen}");
+    }
+}
+
+/// A non-UTF-8 folder name reaches the excludes lossily (U+FFFD): reopening it walks the project.
+#[cfg(target_os = "linux")]
+#[test]
+fn reopening_a_lossy_folder_name_walks_the_project() {
+    use std::os::unix::ffi::OsStrExt;
+    let fx = sample();
+    let dir = fx.root.join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Lossy.java"), "class Lossy {}\n").unwrap();
+    let idx = fx.open();
+    let base = vec!["**/node_modules".to_owned(), "**/target".to_owned()];
+    let mut excluded = base.clone();
+    excluded.push("/bad\u{fffd}".to_owned());
+    assert!(idx.set_scope(Vec::new(), excluded));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "Lossy").is_empty());
+    assert!(idx.set_scope(Vec::new(), base));
+    assert!(idx.wait_idle(WAIT));
+    assert!(!files(&idx, "Lossy").is_empty());
 }
 
 fn named(idx: &ProjectIndex, root: &Path, name: &str) -> Vec<String> {
@@ -1670,6 +1938,47 @@ fn replaced_folder_drops_old_files_after_a_warm_start() {
 }
 
 #[test]
+fn files_below_folders_that_left_are_told_until_the_index_hears_of_it() {
+    let fx = Fixture::new(&[
+        (".gitignore", "*.log\n"),
+        ("a/x.txt", "x"),
+        ("a/deep/y.txt", "y"),
+        ("a/z.log", "z"),
+        ("ab/k.txt", "k"),
+        ("c/w.txt", "w"),
+    ]);
+    let idx = fx.open();
+    let paths = |rel: &[&str]| rel.iter().map(|p| fx.root.join(p)).collect::<Vec<_>>();
+    let below = |folders: &[&str], limit| {
+        idx.files_below(&paths(folders), limit).map(|mut files| {
+            files.sort();
+            files
+        })
+    };
+    std::fs::rename(fx.root.join("a"), fx.root.join("b")).unwrap();
+    assert_eq!(below(&["a"], 2), Some(paths(&["a/deep/y.txt", "a/x.txt"])));
+    assert_eq!(below(&["a"], 1), None, "past the limit");
+    assert_eq!(below(&["a", "a/deep", "a/x.txt", "c"], 9), Some(paths(&["a/deep/y.txt", "a/x.txt", "c/w.txt"])));
+    assert_eq!(below(&["b", "c/w.txt", "nowhere"], 9), Some(Vec::new()));
+    let writing = idx.shared.data.write();
+    assert_eq!(idx.files_below(&paths(&["a"]), 9), None, "the index is busy");
+    drop(writing);
+    idx.update(&paths(&["b"]), &paths(&["a"]));
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(below(&["a"], 9), Some(Vec::new()));
+}
+
+#[test]
+fn files_below_a_folder_holding_a_content_root_are_told() {
+    let fx = Fixture::new(&[("member/x.txt", "x"), ("other/y.txt", "y")]);
+    let idx = fx.open();
+    let folders = vec![fx.root.join("member"), fx.root.join("other")];
+    idx.set_scope(IndexRoots { include_root: false, folders, ..Default::default() }, Vec::new());
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(idx.files_below(&[fx.root.join("member")], 9), Some(vec![fx.root.join("member/x.txt")]));
+}
+
+#[test]
 fn folder_moved_into_place_drops_files_only_the_old_one_had() {
     let fx = replaced_folder_fixture();
     fx.write("new/b/x.txt", "x2");
@@ -1693,10 +2002,10 @@ fn reported_folder_keeps_files_of_a_content_root_its_walk_skips() {
     assert!(idx.wait_idle(WAIT));
     assert_eq!(symbols(&idx, "G", SymbolFilter::Types), ["G"], "a/gen is a content root of its own");
     fx.write("a/y.txt", "y");
-    let scans = idx.shared.data.read().key_scans;
+    let scans = idx.shared.data.read().key_scans();
     idx.update(&[fx.root.join("a"), fx.root.join("a/y.txt")], &[]);
     assert!(idx.wait_idle(WAIT));
-    assert_eq!(idx.shared.data.read().key_scans, scans, "nothing is stale: no pass over the index");
+    assert_eq!(idx.shared.data.read().key_scans(), scans, "nothing is stale: no pass over the index");
     assert_eq!(named(&idx, &fx.root, "G.java"), ["a/gen/G.java"]);
     assert_eq!(symbols(&idx, "G", SymbolFilter::Types), ["G"]);
     assert_eq!(named(&idx, &fx.root, "x.txt"), ["a/x.txt"]);
@@ -1711,10 +2020,10 @@ fn folders_replaced_in_one_batch_cost_one_pass_over_the_index() {
         std::fs::rename(fx.root.join(dir), fx.root.join(format!("{dir}2"))).unwrap();
         std::fs::create_dir(fx.root.join(dir)).unwrap();
     }
-    let scans = idx.shared.data.read().key_scans;
+    let scans = idx.shared.data.read().key_scans();
     idx.update(&[fx.root.join("a"), fx.root.join("c"), fx.root.join("a2"), fx.root.join("c2")], &[]);
     assert!(idx.wait_idle(WAIT));
-    assert_eq!(idx.shared.data.read().key_scans, scans + 1);
+    assert_eq!(idx.shared.data.read().key_scans(), scans + 1);
     assert_eq!(named(&idx, &fx.root, "x.txt"), ["a2/b/x.txt"]);
     assert_eq!(named(&idx, &fx.root, "y.txt"), ["c2/d/y.txt"]);
 }
@@ -1754,8 +2063,8 @@ fn same_named_roots_keep_their_counts_apart_without_passes_over_the_index() {
         std::fs::create_dir_all(base.join(member).join("lib/src/deep")).unwrap();
         std::fs::write(base.join(member).join(format!("lib/src/deep/{file}.txt")), file).unwrap();
     }
-    let one = dunce::canonicalize(base.join("one/lib")).unwrap();
-    let two = dunce::canonicalize(base.join("two/lib")).unwrap();
+    let one = ide_core::canonicalize(base.join("one/lib")).unwrap();
+    let two = ide_core::canonicalize(base.join("two/lib")).unwrap();
     let idx = fx.open();
     idx.set_scope(
         IndexRoots { include_root: false, folders: vec![one.clone(), two.clone()], ..Default::default() },
@@ -1765,10 +2074,10 @@ fn same_named_roots_keep_their_counts_apart_without_passes_over_the_index() {
     assert_eq!(idx.status().files, 2);
     for member in [&one, &two] {
         std::fs::write(member.join("src/new.txt"), "n").unwrap();
-        let scans = idx.shared.data.read().key_scans;
+        let scans = idx.shared.data.read().key_scans();
         idx.update(&[member.join("src"), member.join("src/new.txt")], &[]);
         assert!(idx.wait_idle(WAIT));
-        assert_eq!(idx.shared.data.read().key_scans, scans, "{}", member.display());
+        assert_eq!(idx.shared.data.read().key_scans(), scans, "{}", member.display());
     }
     assert_eq!(idx.status().files, 4);
 }
@@ -1784,10 +2093,10 @@ fn a_project_folder_named_like_an_outside_root_keeps_its_count_apart() {
     assert!(idx.wait_idle(WAIT));
     assert_eq!(idx.status().files, 3);
     fx.write("lib/new.txt", "n");
-    let scans = idx.shared.data.read().key_scans;
+    let scans = idx.shared.data.read().key_scans();
     idx.update(&[fx.root.join("lib"), fx.root.join("lib/new.txt")], &[]);
     assert!(idx.wait_idle(WAIT));
-    assert_eq!(idx.shared.data.read().key_scans, scans);
+    assert_eq!(idx.shared.data.read().key_scans(), scans);
     assert_eq!(idx.status().files, 4);
 }
 
@@ -1822,7 +2131,7 @@ fn a_folder_with_a_wrong_count_costs_one_pass_only() {
     std::fs::create_dir_all(one.join("lib/src/deep")).unwrap();
     std::fs::write(one.join("lib/src/deep/x.txt"), "x").unwrap();
     std::fs::write(one.join("lib/src/deep/k.txt"), "k").unwrap();
-    let one = dunce::canonicalize(one).unwrap();
+    let one = ide_core::canonicalize(one).unwrap();
     let member = || IndexRoots { include_root: false, folders: vec![one.join("lib")], ..Default::default() };
     let idx = fx.open();
     idx.set_scope(member(), Vec::new());
@@ -1843,10 +2152,10 @@ fn a_folder_with_a_wrong_count_costs_one_pass_only() {
     for n in 0..2 {
         let new = src.join(format!("new{n}.txt"));
         std::fs::write(&new, "n").unwrap();
-        let scans = idx.shared.data.read().key_scans;
+        let scans = idx.shared.data.read().key_scans();
         idx.update(&[src.clone(), new], &[]);
         assert!(idx.wait_idle(WAIT));
-        passes.push(idx.shared.data.read().key_scans - scans);
+        passes.push(idx.shared.data.read().key_scans() - scans);
     }
     assert_eq!(passes, [1, 0]);
     assert_eq!(named(&idx, &one, "k.txt"), ["lib/src/deep/k.txt"]);

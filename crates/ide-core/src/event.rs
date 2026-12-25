@@ -18,6 +18,17 @@ pub struct IndexScan {
     pub paused: bool,
 }
 
+/// A Compose animation tracked by `PreviewAnimationClock` during an active Android Preview session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidPreviewAnimationItem {
+    pub id: String,
+    pub label: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub states: Vec<String>,
+}
+
 /// The execution target recorded with an MCP agent run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -80,6 +91,9 @@ pub enum McpUiRequest {
         #[specta(type = specta_typescript::Unknown)]
         config: serde_json::Value,
     },
+    /// The run points of a file (the gutter's Run icons), or the one at `line` (1-based), answered
+    /// with a JSON array of `{ line, elementText, config }`.
+    RunPoints { path: crate::IpcPath, text: String, line: Option<u32> },
     /// Sets one line breakpoint in the window's own list, by absolute editor path. The window
     /// applies the edit to its current list, so a user's pending edit is not overwritten.
     SetBreakpoint { path: String, breakpoint: McpBreakpoint },
@@ -123,6 +137,8 @@ pub enum IdeEvent {
     McpBackgroundProjectsChanged,
     /// A phone paired with this desktop, connected, disconnected or was removed.
     MobileDevicesChanged,
+    /// The user signed in to or out of their OpenIDEA account.
+    AccountChanged,
     /// The list of remote hosts paired with this desktop over iroh P2P changed.
     IrohHostsChanged,
     /// The embedded web server started or stopped (any window may show its state).
@@ -149,9 +165,25 @@ pub enum IdeEvent {
         root: crate::IpcPath,
         trusted: bool,
     },
+    /// Trust decisions changed: the files open without a project may have gained or lost it.
+    FileTrustChanged,
     /// What the project's Android SDK is, or what it lacks, may have changed (Settings › Android).
     AndroidSdkChanged {
         root: crate::IpcPath,
+    },
+    /// A Compose animation was subscribed or unsubscribed in an active Android Preview session.
+    AndroidPreviewAnimation {
+        root: crate::IpcPath,
+        subscribed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        animation: Option<AndroidPreviewAnimationItem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        animation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        max_duration_ms: Option<u64>,
     },
     /// The project's direnv environment (`.envrc`) could not be loaded, or a file it is read
     /// from changed and it can be reloaded.

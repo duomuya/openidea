@@ -115,6 +115,8 @@ export interface AppearanceExtras {
   treeStickyScrollMaxRows: number;
   /** IDEA "Smooth scrolling" (Linux: WebKitGTK animates each mouse wheel step). */
   smoothScrolling: boolean;
+  /** macOS: distance of a mouse wheel step, in percent of the system's; the backend applies it. */
+  mouseWheelSpeed: number;
   fullPathInTitle: boolean;
   /** Project tabs of a window group take the width of their names instead of sharing the row. */
   projectTabsFitNames: boolean;
@@ -184,6 +186,8 @@ export interface GeneralExtras {
   defaultProjectDirectory: string;
   saveOnIdle: boolean;
   idleSeconds: number;
+  /** General › Project: keep at most this many recent projects; 0 uses the default cap of 30. */
+  recentProjectsLimit: number;
   /** Hibernate background project tabs after `hibernateInactiveTabsMinutes` without focus. */
   hibernateInactiveTabs: boolean;
   hibernateInactiveTabsMinutes: number;
@@ -210,10 +214,30 @@ export interface NotificationsValid {
   /** Mode `longRunning`: the run time a command must reach, in seconds. */
   terminalThresholdSeconds: number;
   groups: Record<string, NotificationGroupValid>;
+  muted: MutedNotificationValid[];
+}
+
+/** A notification muted with Don't Show Again: matched by `id`, listed by `title`. */
+export interface MutedNotificationValid {
+  id: string;
+  title: string;
+  verbatim: boolean;
+}
+
+function validateMuted(raw: unknown): MutedNotificationValid[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((entry): MutedNotificationValid[] => {
+    if (!entry || typeof entry !== "object") return [];
+    const { id, title, verbatim } = entry as Record<string, unknown>;
+    if (typeof id !== "string" || !id.trim()) return [];
+    return [{ id, title: typeof title === "string" && title.trim() ? title : id, verbatim: verbatim === true }];
+  });
 }
 
 export const IDLE_LIMITS = { min: 1, max: 3600 } as const;
+export const RECENT_PROJECTS_LIMIT = { min: 0, max: 200 } as const;
 export const HIBERNATE_TAB_MINUTES_LIMITS = { min: 1, max: 1440 } as const;
+export const MOUSE_WHEEL_SPEED = { min: 10, max: 400 } as const;
 export const PROJECT_COLOR_STRENGTH = { min: 10, max: 70 } as const;
 /**
  * Range of the "Maximum number of folders" setting for sticky folders in trees.
@@ -239,6 +263,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   treeStickyScroll: false,
   treeStickyScrollMaxRows: 5,
   smoothScrolling: true,
+  mouseWheelSpeed: 100,
   fullPathInTitle: false,
   projectTabsFitNames: false,
   projectColorsInToolbar: true,
@@ -289,6 +314,7 @@ export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
   defaultProjectDirectory: "",
   saveOnIdle: false,
   idleSeconds: 15,
+  recentProjectsLimit: 0,
   hibernateInactiveTabs: false,
   hibernateInactiveTabsMinutes: 30,
   dateFormat: { overrideSystem: false, pattern: "dd.MM.yyyy", use24Hour: true, pretty: true },
@@ -302,6 +328,7 @@ export const DEFAULT_NOTIFICATIONS: NotificationsValid = {
   terminalCompletion: "longRunning",
   terminalThresholdSeconds: 10,
   groups: {},
+  muted: [],
 };
 
 type Obj = Record<string, unknown>;
@@ -342,6 +369,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     treeStickyScroll: b("treeStickyScroll"),
     treeStickyScrollMaxRows: int(a.treeStickyScrollMaxRows, d.treeStickyScrollMaxRows, TREE_STICKY_MAX_ROWS),
     smoothScrolling: b("smoothScrolling"),
+    mouseWheelSpeed: int(a.mouseWheelSpeed, d.mouseWheelSpeed, MOUSE_WHEEL_SPEED),
     fullPathInTitle: b("fullPathInTitle"),
     projectTabsFitNames: b("projectTabsFitNames"),
     projectColorsInToolbar: b("projectColorsInToolbar"),
@@ -448,6 +476,7 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
     defaultProjectDirectory: typeof g.defaultProjectDirectory === "string" ? g.defaultProjectDirectory : "",
     saveOnIdle: bool(g.saveOnIdle, d.saveOnIdle),
     idleSeconds: int(g.idleSeconds, d.idleSeconds, IDLE_LIMITS),
+    recentProjectsLimit: int(g.recentProjectsLimit, d.recentProjectsLimit, RECENT_PROJECTS_LIMIT),
     hibernateInactiveTabs: bool(g.hibernateInactiveTabs, d.hibernateInactiveTabs),
     hibernateInactiveTabsMinutes: int(
       g.hibernateInactiveTabsMinutes,
@@ -481,5 +510,6 @@ export function validateNotifications(raw: unknown): NotificationsValid {
       max: 86_400,
     }),
     groups,
+    muted: validateMuted(n.muted),
   };
 }

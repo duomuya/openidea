@@ -20,6 +20,7 @@ pub(crate) const SOURCES: &[(&str, &str)] = generators![
     "quarkus",
     "micronaut",
     "ktor",
+    "android",
     "scala",
     // YonYou FBIP
     "fbip",
@@ -69,6 +70,7 @@ pub(crate) const SOURCES: &[(&str, &str)] = generators![
     "apple-framework",
     "elixir",
     "phoenix",
+    "gleam",
     "haskell",
     "html",
     // IDE

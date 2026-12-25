@@ -2,6 +2,7 @@
 //! for "Emulate terminal in output console"), stream output, stdin, stop.
 
 use crate::junit::{ReportSnapshot, TestCaseReport};
+use crate::ruby_reporter::RecordFilter;
 use crate::utf8::OutputDecoder;
 use crate::{OutputChunk, RunAttach, RunConfig, RunInfo};
 use ide_core::pty::native_pty_system;
@@ -273,18 +274,24 @@ const SHELL_CHARS: &[char] = &[
     '\n',
 ];
 
-fn needs_quoting(s: &str) -> bool {
-    s.is_empty() || s.contains(char::is_whitespace) || s.contains(SHELL_CHARS)
+fn needs_quoting(s: &str, windows: bool) -> bool {
+    s.is_empty()
+        || s.contains(char::is_whitespace)
+        || s.chars().any(|c| SHELL_CHARS.contains(&c) && !(windows && c == '\\'))
 }
 
-fn quote(s: &str) -> String {
-    if !needs_quoting(s) {
+fn quote_for(s: &str, windows: bool) -> String {
+    if !needs_quoting(s, windows) {
         s.to_owned()
-    } else if cfg!(windows) {
+    } else if windows {
         format!("\"{}\"", s.replace('"', "\\\""))
     } else {
         format!("'{}'", s.replace('\'', "'\\''"))
     }
+}
+
+fn quote(s: &str) -> String {
+    quote_for(s, cfg!(windows))
 }
 
 pub(crate) fn invocation(config: &RunConfig, cwd: &Path) -> Invocation {
@@ -519,19 +526,27 @@ pub(crate) fn resolve_launch_executable(root: &Path, config: &RunConfig, command
     Ok(program)
 }
 
-/// "Save console output to file": everything shown in the console is also written to `path`.
-fn tee_output(path: &Path, on_output: OutputFn) -> IdeResult<OutputFn> {
+/// "Save console output to file": everything shown in the console is also written to `path`. `records`
+/// takes out those of the IDE's Ruby test reporter.
+fn tee_output(path: &Path, mut records: Option<RecordFilter>, on_output: OutputFn) -> IdeResult<OutputFn> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let file = std::fs::File::create(path)
         .map_err(|e| IdeError::invalid(format!("cannot write console output to {}: {e}", path.display())))?;
-    let file = Mutex::new(std::io::LineWriter::new(file));
-    Ok(Arc::new(move |chunk: OutputChunk| {
-        let text = match &chunk {
-            OutputChunk::Stdout { text } | OutputChunk::Stderr { text } | OutputChunk::System { text } => text,
+    let mut file = std::io::LineWriter::new(file);
+    let write = Mutex::new(move |chunk: &OutputChunk| {
+        let mut keep = |chunk: &OutputChunk| {
+            let (OutputChunk::Stdout { text } | OutputChunk::Stderr { text } | OutputChunk::System { text }) = chunk;
+            let _ = file.write_all(text.as_bytes());
         };
-        let _ = file.lock().write_all(text.as_bytes());
+        match &mut records {
+            Some(records) => records.chunks(chunk).iter().for_each(keep),
+            None => keep(chunk),
+        }
+    });
+    Ok(Arc::new(move |chunk: OutputChunk| {
+        (write.lock())(&chunk);
         on_output(chunk);
     }))
 }
@@ -654,7 +669,10 @@ impl ProcessManager {
         }
         let on_output: OutputFn = Arc::from(on_output);
         let on_output = match extras.output_file.as_deref() {
-            Some(file) => tee_output(&resolve_cwd(root, Some(Path::new(file))), on_output)?,
+            Some(file) => {
+                let records = crate::ruby_reporter::applies(config).then(RecordFilter::default);
+                tee_output(&resolve_cwd(root, Some(Path::new(file))), records, on_output)?
+            }
             None => on_output,
         };
         let stop = if let Some(direct) = options.direct_stop.clone() {
@@ -1371,11 +1389,10 @@ fn launch_env(root: &Path, config: &RunConfig) -> IdeResult<LaunchEnv> {
         crate::envfile::load_for_launch(&paths, &base)
             .map_err(|e| IdeError::not_found(format!("cannot read .env file: {e}")))?
     };
-    if crate::is_python_kind(&config.kind)
-        && !config.env.contains_key("PYTHONUNBUFFERED")
-        && !vars.contains_key("PYTHONUNBUFFERED")
-    {
-        vars.insert("PYTHONUNBUFFERED".into(), "1".into());
+    if crate::is_python_kind(&config.kind) {
+        for (key, value) in crate::PYTHON_ENV {
+            vars.entry(key.into()).or_insert_with(|| value.into());
+        }
     }
     vars.extend(config.env.iter().map(|(k, v)| (crate::envfile::path_key(k).to_owned(), v.clone())));
     let mut env = LaunchEnv { clear: !extras.include_system_env, vars };
@@ -1400,6 +1417,11 @@ pub(crate) fn inherited_env(root: &Path) -> BTreeMap<String, String> {
         ide_core::process::shell_env_in(root).filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))),
     );
     vars
+}
+
+/// The variables a run adds to the ones it inherits.
+pub(crate) fn configured_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
+    Ok(launch_env(root, config)?.vars)
 }
 
 pub(crate) fn resolved_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
@@ -2040,6 +2062,16 @@ mod tests {
             allow_parallel: false,
             extras: Default::default(),
         }
+    }
+
+    #[test]
+    fn quote_leaves_plain_windows_paths_unquoted() {
+        let win_python = r"C:\project\.venv\Scripts\python.exe";
+        assert_eq!(quote_for(win_python, true), win_python);
+        assert_eq!(quote_for(win_python, false), format!("'{win_python}'"));
+        assert_eq!(quote_for(r"C:\Program Files\Python\python.exe", true), r#""C:\Program Files\Python\python.exe""#);
+        assert_eq!(quote_for("a|b", true), r#""a|b""#);
+        assert_eq!(quote_for("", true), r#""""#);
     }
 
     #[test]

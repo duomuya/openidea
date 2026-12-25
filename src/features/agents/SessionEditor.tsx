@@ -2,6 +2,7 @@
 import { firstEntry } from "./historyPage";
 import { executeAction } from "@/platform/actions";
 import type { AgentTask } from "@/bindings";
+import { isWorktreeSession } from "./worktreePath";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { Button, EmptyState, Icon, IconButton, T } from "@/ui";
@@ -127,11 +128,11 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const phone = useContext(PhoneSession);
   const member = !!task?.swarm && task.swarm.member !== "coordinator";
   const entries = useAgentsWhileShown(shown, (s) => s.entries.get(id));
-  const { changes, commits } = useTaskChanges(id);
+  const { changes, commits, recorded } = useTaskChanges(id);
   useChangesRefresh(id);
   const project = useProject((s) => s.project);
   const head = useLocalHead(
-    task?.isolation === "local" ? task.status : null,
+    task && !isWorktreeSession(task, project?.root) ? task.status : null,
     project?.workspace ? (task?.projectRoot ?? project.root) : null,
   );
   // The subagent conversation shown, with the subagents that lead to it (empty: the task's own).
@@ -200,6 +201,15 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   }, [session]);
   const requestComposerFocus = useCallback(() => setInputFocus((n) => n + 1), []);
   useForwardComposerFocus(sessionRoot, canFocusInput, requestComposerFocus);
+  // Clicking the tab leaves focus on its header, which the editor area does not hand on to the content.
+  useEffect(() => {
+    if (!canFocusInput || phone) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && !active.closest('[role="tab"]')) return;
+    sessionRoot.current
+      ?.querySelector<HTMLElement>("[data-agent-composer] .cm-content")
+      ?.focus({ preventScroll: true });
+  }, [canFocusInput, phone]);
   const seat = task?.swarm ?? null;
   const coordinating = seat?.member === "coordinator";
   const jump = useObservabilityUi((s) => (s.jump?.task === id ? s.jump : undefined));
@@ -286,6 +296,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
                 focusRoot={sessionRoot}
                 entries={entries ?? null}
                 changes={changes ?? null}
+                recordedChanges={recorded}
                 commits={commits}
                 onOpenChanges={() => openTaskChanges(id)}
                 onOpenSubagent={openSubagent}

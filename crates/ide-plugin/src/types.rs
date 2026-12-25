@@ -13,6 +13,15 @@ pub enum NotificationLevel {
     Error,
 }
 
+/// Whether the IDE window is light or dark, as `ui.appearance()` reports it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Appearance {
+    #[default]
+    Light,
+    Dark,
+}
+
 /// The focused editor of the window a command came from.
 #[derive(Clone, Debug, Default)]
 pub struct EditorContext {
@@ -38,6 +47,8 @@ pub struct Invocation {
     pub selected_paths: Vec<PathBuf>,
     /// Git menu selection captured by the invoking workbench.
     pub git_action: Option<GitActionContext>,
+    /// A destructive MCP tool call the user confirmed (or lets run without confirmation).
+    pub confirmed_tool_call: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -49,9 +60,19 @@ pub struct GitActionBranch {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GitActionCommit {
+    pub repository: String,
+    pub hash: String,
+    pub subject: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct GitActionContext {
     pub repositories: Vec<String>,
     pub branch: Option<GitActionBranch>,
+    #[serde(default)]
+    pub commits: Vec<GitActionCommit>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -174,6 +195,9 @@ pub struct ConsoleLinkRule {
     pub enabled: bool,
 }
 
+/// Maximum number of distinct items retained by one picker.
+pub const MAX_PICK_ITEMS: usize = 5000;
+
 /// An entry of a plugin's `pick`, `pick-many` or `pick-at`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -181,6 +205,23 @@ pub struct PickItem {
     pub key: String,
     pub label: String,
     pub description: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Type)]
+pub struct PickerPage {
+    pub items: Vec<PickItem>,
+    pub next: Option<String>,
+}
+
+/// Interactive lookups run on the plugin's existing actor. Only the user
+/// wait is excluded from the call budget, not the lookup itself.
+pub trait PickerSession: Send + Sync {
+    fn next(&mut self, reply: Option<Result<PickerPage, String>>) -> Result<PickerStep, HostError>;
+}
+
+pub enum PickerStep {
+    Search { text: String, cursor: Option<String>, cancel: ide_core::CancellationToken },
+    Finished(Option<Vec<String>>),
 }
 
 /// Where `ui.pick-at` shows its list: 0-based `line` of `path` in the call's window.
@@ -206,6 +247,8 @@ pub enum Prompt {
     #[serde(rename_all = "camelCase")]
     QuickPick { title: String, items: Vec<PickItem>, multiple: bool, anchor: Option<PickAnchor> },
     #[serde(rename_all = "camelCase")]
+    SearchPick { title: String, items: Vec<PickItem>, multiple: bool },
+    #[serde(rename_all = "camelCase")]
     Input { prompt: String, value: Option<String>, multiline: bool },
     #[serde(rename_all = "camelCase")]
     Confirm { title: String, message: String },
@@ -215,6 +258,8 @@ pub enum Prompt {
     PickDirectory { title: String, initial: Option<String> },
     #[serde(rename_all = "camelCase")]
     PickFile { title: String, save: bool, name: Option<String>, filters: Vec<PluginFileFilter> },
+    /// A host-resolved executable for a previously granted process capability.
+    ProgramPermission { path: String },
     /// The host's own question under `net:ask` (never plugin-initiated): the
     /// plugin reached an HTTPS host its manifest does not list.
     #[serde(rename_all = "camelCase")]
@@ -249,6 +294,12 @@ pub enum EventKind {
     VcsChanged,
     /// Problems of the window's files changed (a language server or a report).
     ProblemsChanged,
+    /// Problems of specific files changed (API 1.26): JSON `{paths, full}`.
+    /// `paths` are bounded, deduplicated workspace paths; `full` asks for a full
+    /// `problems` refresh when the change cannot be described by paths.
+    ProblemsChangedPaths,
+    /// A window of the IDE took the focus (API 1.26).
+    WindowFocused,
     /// A project was closed (or its window closed): the project root path.
     ProjectClosed,
     /// Paths outside the project watched with `events.watch-paths` changed (API 1.18).
@@ -273,7 +324,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 32] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -295,6 +346,8 @@ impl EventKind {
         Self::ActionPerformed,
         Self::VcsChanged,
         Self::ProblemsChanged,
+        Self::ProblemsChangedPaths,
+        Self::WindowFocused,
         Self::ProjectClosed,
         Self::WatchedFilesChanged,
         Self::ProjectTreeExpanded,
@@ -329,6 +382,8 @@ impl EventKind {
             Self::ActionPerformed => "action-performed",
             Self::VcsChanged => "vcs-changed",
             Self::ProblemsChanged => "problems-changed",
+            Self::ProblemsChangedPaths => "problems-changed-paths",
+            Self::WindowFocused => "window-focused",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::ProjectTreeExpanded => "project-tree-expanded",
@@ -533,6 +588,18 @@ pub struct HttpEnvironmentChangedEvent {
     pub environment: Option<String>,
 }
 
+/// A fresh, read-only observation of the invoking window's system input source (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputMethodSnapshot {
+    /// Opaque, platform-specific identifier; never interpret this as a language code.
+    pub source_id: String,
+    /// A language tag, when supplied by the operating system.
+    pub language: Option<String>,
+    /// OS-reported IME open/closed state. Unknown on platforms without a corresponding flag.
+    pub ime_open: Option<bool>,
+}
+
 /// OS input-method state delivered to `input-method-changed` subscribers (API 1.25).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -553,6 +620,21 @@ pub struct RunOutputEvent {
     pub config_id: Option<String>,
     pub stream: String,
     pub text: String,
+}
+
+/// Paths whose problems changed, delivered to `problems-changed-paths`
+/// subscribers (API 1.26).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProblemsChangedPathsEvent {
+    /// Deduplicated workspace paths whose problems changed.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// The host could not name the changed files (for example a local
+    /// diagnostics update or a burst above the path bound): re-read all
+    /// problems with `problems(None)`.
+    #[serde(default)]
+    pub full: bool,
 }
 
 /// A workbench event delivered to plugins.
@@ -583,6 +665,11 @@ pub enum WorkbenchEvent {
     VcsChanged(String),
     /// Problems of the window's files changed; plugins re-read `problems`.
     ProblemsChanged,
+    /// Problems of specific files changed (API 1.26); plugins re-read those
+    /// paths with `problems(Some(path))` or everything on `full`.
+    ProblemsChangedPaths(ProblemsChangedPathsEvent),
+    /// The window reporting it took the focus (API 1.26).
+    WindowFocused,
     /// A project closed (API 1.18); payload is the canonical absolute root path.
     ProjectClosed(String),
     /// Changes to paths outside the project watched with `events.watch-paths` (API 1.18);
@@ -630,6 +717,8 @@ impl WorkbenchEvent {
             Self::ActionPerformed(_) => EventKind::ActionPerformed,
             Self::VcsChanged(_) => EventKind::VcsChanged,
             Self::ProblemsChanged => EventKind::ProblemsChanged,
+            Self::ProblemsChangedPaths(_) => EventKind::ProblemsChangedPaths,
+            Self::WindowFocused => EventKind::WindowFocused,
             Self::ProjectClosed(_) => EventKind::ProjectClosed,
             Self::WatchedFilesChanged(_) => EventKind::WatchedFilesChanged,
             Self::ProjectTreeExpanded(_) => EventKind::ProjectTreeExpanded,
@@ -717,6 +806,11 @@ pub struct Limits {
     /// Edit-path calls still running after this are interrupted (the instance
     /// is rebuilt on next use).
     pub edit_hard: Duration,
+    /// Navigation the user asked for (Go to Definition, Implementation, Type Definition), in place
+    /// of `edit_soft`: nobody types meanwhile, and a dropped answer looks like a dead shortcut.
+    pub navigation_soft: Duration,
+    /// In place of `edit_hard` for the same calls.
+    pub navigation_hard: Duration,
     /// Total bytes across all linear memories of the plugin.
     pub memory_bytes: usize,
     /// Total elements across all tables of the plugin.
@@ -737,6 +831,8 @@ impl Default for Limits {
             background: Duration::from_secs(60),
             edit_soft: Duration::from_millis(50),
             edit_hard: Duration::from_millis(500),
+            navigation_soft: Duration::from_millis(500),
+            navigation_hard: Duration::from_secs(2),
             memory_bytes: 256 << 20,
             table_elements: 1 << 20,
             restart_backoff: Duration::from_secs(1),
@@ -811,6 +907,15 @@ pub struct HttpStreamHead {
     pub id: u64,
     pub status: u16,
     pub headers: Vec<(String, String)>,
+}
+
+/// State of a plugin's process grant on this host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramState {
+    Ready,
+    NotGranted,
+    NotApproved,
+    Changed,
 }
 
 /// What a one-off process printed (WIT `process.output`).
@@ -893,56 +998,6 @@ pub fn websocket_capability(url: &str) -> Result<ide_extension::Capability, Stri
     };
     parsed.set_scheme(scheme).map_err(|()| "invalid WebSocket URL".to_owned())?;
     net_capability(parsed.as_str())
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_restart_backoff_doubles_up_to_a_minute() {
-        let limits = Limits { restart_backoff: Duration::from_millis(150), ..Limits::default() };
-        let waits: Vec<u128> = (1..=4).map(|n| limits.backoff(n).as_millis()).collect();
-        assert_eq!(waits, [150, 300, 600, 1200]);
-        assert_eq!(limits.backoff(30), Duration::from_millis(150 * 64), "the factor stops growing");
-        let long = Limits { restart_backoff: Duration::from_secs(10), ..Limits::default() };
-        assert_eq!(long.backoff(5), Duration::from_secs(60));
-    }
-
-    use super::*;
-
-    #[test]
-    fn net_hosts() {
-        assert_eq!(net_host("https://API.example.com:8443/v1?x").unwrap(), "api.example.com");
-        assert_eq!(net_host("http://localhost:11434/api").unwrap(), "localhost");
-        assert_eq!(net_host("https://user:pw@h.io/").unwrap(), "h.io");
-        assert_eq!(
-            net_capability("http://example.com/").unwrap(),
-            ide_extension::Capability::NetHttp("example.com".into())
-        );
-        for (url, host) in [
-            ("https://EXAMPLE.com.:8443/", "example.com"),
-            ("https://bücher.example/", "xn--bcher-kva.example"),
-            ("https://xn--bcher-kva.example/", "xn--bcher-kva.example"),
-            ("https://127.1/", "127.0.0.1"),
-            ("https://[0:0:0:0:0:0:0:1]:8443/", "::1"),
-            ("https://sub.example.com/", "sub.example.com"),
-        ] {
-            assert_eq!(net_host(url).unwrap(), host);
-        }
-        assert_ne!(net_host("https://аpi.example/").unwrap(), net_host("https://api.example/").unwrap());
-        assert_eq!(
-            websocket_capability("wss://Collab.example.com/socket?room=1").unwrap(),
-            ide_extension::Capability::Net("collab.example.com".into())
-        );
-        assert_eq!(
-            websocket_capability("ws://localhost:9000/").unwrap(),
-            ide_extension::Capability::Net("localhost".into())
-        );
-        assert!(websocket_capability("https://example.com/").is_err());
-        assert!(net_host("file:///etc/passwd").is_err());
-        assert!(net_host("example.com").is_err());
-        assert!(net_host("https://*.example.com/").is_err());
-        assert!(net_host("https://./").is_err());
-    }
 }
 
 /// The document a provider request is about.
@@ -1419,12 +1474,72 @@ pub struct Decoration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub label: Option<String>,
+    /// Typography override for the decoration (API 1.26 `set-fonts` / `set-label-fonts`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub font: Option<DecorationFont>,
 }
 /// Colors of a styled editor decoration (API 1.17).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct DecorationColors {
     pub foreground: Option<String>,
     pub background: Option<String>,
+}
+/// Font family of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DecorationFontFamily {
+    /// The editor's configured font family.
+    Editor,
+    /// The monospace font family.
+    Monospace,
+    /// The UI font family.
+    Ui,
+}
+/// Font weight of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DecorationFontWeight {
+    Normal,
+    Medium,
+    Semibold,
+    Bold,
+}
+/// Font style of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DecorationFontStyle {
+    Normal,
+    Italic,
+}
+/// Typography override of an editor decoration (API 1.26). Unset dimensions
+/// keep the decoration's normal styling.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DecorationFont {
+    /// Font family; `None` keeps the editor font.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub family: Option<DecorationFontFamily>,
+    /// Font size as a percentage of the editor font size, 50-200.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub size_percent: Option<u16>,
+    /// Font weight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub weight: Option<DecorationFontWeight>,
+    /// Font style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub style: Option<DecorationFontStyle>,
+}
+
+impl DecorationFont {
+    /// Whether no typography dimension is set.
+    pub fn is_empty(&self) -> bool {
+        self.family.is_none() && self.size_percent.is_none() && self.weight.is_none() && self.style.is_none()
+    }
 }
 /// A hover-card action button (API 1.21): runs one of the plugin's declared commands
 /// as if the user ran it from Find Action, then closes the card. No new capability.
@@ -1517,6 +1632,16 @@ pub struct StructureContribution {
     pub excluded: Vec<String>,
     pub libraries: Vec<StructureLibrary>,
     pub modules: Vec<StructureModule>,
+}
+
+/// Script libraries a plugin contributes (`project-structure.set-script-libraries`, API 1.26).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScriptLibraries {
+    /// Real paths the plugin may read.
+    pub files: Vec<PathBuf>,
+    /// `compilerOptions.lib` names.
+    pub lib: Vec<String>,
+    pub shared_globals: bool,
 }
 
 /// A library of a [`StructureContribution`].
@@ -1767,4 +1892,61 @@ pub struct PluginDatabaseQueryResult {
     pub affected: Option<u64>,
     pub has_more: bool,
     pub elapsed_ms: u64,
+}
+
+/// Optional text for an editor tab; neither field changes the document identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct EditorTabPresentation {
+    pub title: Option<String>,
+    pub tooltip: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_restart_backoff_doubles_up_to_a_minute() {
+        let limits = Limits { restart_backoff: Duration::from_millis(150), ..Limits::default() };
+        let waits: Vec<u128> = (1..=4).map(|n| limits.backoff(n).as_millis()).collect();
+        assert_eq!(waits, [150, 300, 600, 1200]);
+        assert_eq!(limits.backoff(30), Duration::from_millis(150 * 64), "the factor stops growing");
+        let long = Limits { restart_backoff: Duration::from_secs(10), ..Limits::default() };
+        assert_eq!(long.backoff(5), Duration::from_secs(60));
+    }
+
+    use super::*;
+
+    #[test]
+    fn net_hosts() {
+        assert_eq!(net_host("https://API.example.com:8443/v1?x").unwrap(), "api.example.com");
+        assert_eq!(net_host("http://localhost:11434/api").unwrap(), "localhost");
+        assert_eq!(net_host("https://user:pw@h.io/").unwrap(), "h.io");
+        assert_eq!(
+            net_capability("http://example.com/").unwrap(),
+            ide_extension::Capability::NetHttp("example.com".into())
+        );
+        for (url, host) in [
+            ("https://EXAMPLE.com.:8443/", "example.com"),
+            ("https://bücher.example/", "xn--bcher-kva.example"),
+            ("https://xn--bcher-kva.example/", "xn--bcher-kva.example"),
+            ("https://127.1/", "127.0.0.1"),
+            ("https://[0:0:0:0:0:0:0:1]:8443/", "::1"),
+            ("https://sub.example.com/", "sub.example.com"),
+        ] {
+            assert_eq!(net_host(url).unwrap(), host);
+        }
+        assert_ne!(net_host("https://аpi.example/").unwrap(), net_host("https://api.example/").unwrap());
+        assert_eq!(
+            websocket_capability("wss://Collab.example.com/socket?room=1").unwrap(),
+            ide_extension::Capability::Net("collab.example.com".into())
+        );
+        assert_eq!(
+            websocket_capability("ws://localhost:9000/").unwrap(),
+            ide_extension::Capability::Net("localhost".into())
+        );
+        assert!(websocket_capability("https://example.com/").is_err());
+        assert!(net_host("file:///etc/passwd").is_err());
+        assert!(net_host("example.com").is_err());
+        assert!(net_host("https://*.example.com/").is_err());
+        assert!(net_host("https://./").is_err());
+    }
 }
