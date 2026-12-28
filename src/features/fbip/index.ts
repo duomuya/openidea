@@ -426,19 +426,37 @@ export function activate(): () => void {
     registerFbipActions(),
     initFbipDecorations(),
     registerOverlay({ id: "fbip.dialog", component: FbipDialogHost }),
+    // Tools menu: the same grouping as the context menus below, as two submenus
+    // (`pluginTools/<parent action>` renders the children under the parent).
+    registerMenuSlotItem("pluginTools", {
+      action: "fbip.tools.project",
+      label: tx("FBIP Patch & Project"),
+      verbatim: true,
+    }),
     ...[
-      ["fbip.homeConfig", tx("FBIP Home Configuration…")],
       ["fbip.exportPatch", tx("Export NCC Patch…")],
       ["fbip.createModule", tx("Create FBIP Project…")],
       ["fbip.createComponent", tx("Create FBIP Component…")],
       ["fbip.convertProject", tx("Convert to FBIP Project")],
       ["fbip.copyToHome", tx("Copy Auth/upm/rest Files to Home")],
       ["fbip.copyResources", tx("Copy resources Files to Home")],
+    ].map(([action, label]) =>
+      registerMenuSlotItem("pluginTools/fbip.tools.project", { action: action!, label: label! }),
+    ),
+    registerMenuSlotItem("pluginTools", {
+      action: "fbip.tools.middleware",
+      label: tx("FBIP Middleware"),
+      verbatim: true,
+    }),
+    ...[
+      ["fbip.homeConfig", tx("FBIP Home Configuration…")],
       ["fbip.updateClasspath", tx("Update Home Classpath")],
       ["fbip.startMiddleware", tx("Start FBIP Middleware (run, then debug)")],
       ["fbip.debugMiddleware", tx("Debug FBIP Middleware")],
       ["fbip.startClient", tx("Start FBIP Heavy Client")],
-    ].map(([action, label]) => registerMenuSlotItem("pluginTools", { action: action!, label: label! })),
+    ].map(([action, label]) =>
+      registerMenuSlotItem("pluginTools/fbip.tools.middleware", { action: action!, label: label! }),
+    ),
     registerMenuGroup({
       id: "fbip.menu",
       menus: ["projectView", "changes"],

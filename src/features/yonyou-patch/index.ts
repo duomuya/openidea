@@ -285,18 +285,35 @@ export function activate(): () => void {
     registerYonyouPatchActions(),
     registerOverlay({ id: "yonyouPatch.dialog", component: PatchDialogHost }),
     registerOverlay({ id: "yonyouPatch.tools", component: ToolsDialogsHost }),
-    // Tools menu, after the IDE's own entries (the slot plugins use too).
+    // Tools menu, after the IDE's own entries (the slot plugins use too):
+    // export commands and helpers, each as its own submenu like the context menus below.
+    registerMenuSlotItem("pluginTools", {
+      action: "yonyouPatch.tools.export",
+      label: tx("Yonyou Patch Export"),
+      verbatim: true,
+    }),
     ...[
       ["yonyouPatch.exportIdoc", tx("Export iDOC Patch…")],
       ["yonyouPatch.exportFbip", tx("Export FBIP 8.2 Patch…")],
       ["yonyouPatch.exportSources", tx("Export Project Sources…")],
       ["yonyouPatch.recompileIdoc", tx("Recompile and Export iDOC Patch…")],
+    ].map(([action, label]) =>
+      registerMenuSlotItem("pluginTools/yonyouPatch.tools.export", { action: action!, label: label! }),
+    ),
+    registerMenuSlotItem("pluginTools", {
+      action: "yonyouPatch.tools.utils",
+      label: tx("Yonyou Tools"),
+      verbatim: true,
+    }),
+    ...[
       ["yonyouPatch.nccDecompiler", tx("NCC Decompiler")],
       ["yonyouPatch.generateAuthFile", tx("Generate Auth File")],
       ["yonyouPatch.multiLangFinder", tx("Multi-language Finder")],
       ["yonyouPatch.commonDecompiler", tx("Common Decompiler")],
       ["yonyouPatch.clearPatchList", tx("Clear Patch List")],
-    ].map(([action, label]) => registerMenuSlotItem("pluginTools", { action: action!, label: label! })),
+    ].map(([action, label]) =>
+      registerMenuSlotItem("pluginTools/yonyouPatch.tools.utils", { action: action!, label: label! }),
+    ),
     registerMenuGroup({
       id: "yonyouPatch.menu",
       menus: ["projectView", "changes"],
