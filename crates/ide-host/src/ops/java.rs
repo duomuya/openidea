@@ -8,6 +8,7 @@ use ide_command::command;
 
 use super::Channel;
 use super::build::{load, with_profiles, workspace};
+use super::library_classes;
 use cache::LaunchEvents;
 use ide_build::BuildModel;
 use ide_build::compile::{self, BuildEvent};
@@ -66,6 +67,7 @@ pub(super) fn javac_encoding_for(root: &Path, settings: &Settings, path: &Path) 
 /// A module with Kotlin / Groovy / Scala sources is built by its build system, whose class directories come first.
 /// The build streams its console, messages and progress on `on_event` while it runs; a launch
 /// whose build another launch's build joins receives that build's events.
+/// `gradle`: Gradle runs the program, so Gradle builds the module even when it has a POM too.
 /// Run and Debug build a module the same way, so HotSwap reloads classes of the compiler whose
 /// classes the program runs.
 #[allow(clippy::too_many_arguments)]
@@ -78,6 +80,7 @@ pub async fn java_resolve_launch(
     policy: BuildPolicy,
     request: RequestId,
     include_provided: bool,
+    gradle: bool,
     on_event: Channel<BuildEvent>,
 ) -> IdeResult<JavaLaunchInfo> {
     // Resources a Gradle build filters or renames are processed by Gradle, replacing the language
@@ -87,7 +90,8 @@ pub async fn java_resolve_launch(
     let events: LaunchEvents = std::sync::Arc::new(move |event| {
         let _ = on_event.send(event);
     });
-    let result = resolve_launch(host, window, module, test, policy, include_provided, &cancel, Some(events)).await;
+    let result =
+        resolve_launch(host, window, module, test, policy, include_provided, gradle, &cancel, Some(events)).await;
     host.end_request(request);
     result
 }
@@ -100,6 +104,7 @@ pub(crate) async fn resolve_launch(
     test: bool,
     policy: BuildPolicy,
     include_provided: bool,
+    gradle: bool,
     cancel: &CancellationToken,
     events: Option<LaunchEvents>,
 ) -> IdeResult<JavaLaunchInfo> {
@@ -127,6 +132,7 @@ pub(crate) async fn resolve_launch(
             test,
             policy,
             include_provided,
+            gradle,
             cancel,
             events,
         )
@@ -145,7 +151,7 @@ pub(crate) async fn resolve_launch(
         tokio::task::spawn_blocking(move || {
             launches.snapshots.lock().initialize();
             let root = &scope.root;
-            let model = load_launch_model(&scope);
+            let model = load_launch_model(&scope, gradle);
             let non_java = build && compile::launch_has_non_java_sources(root, &model, &module, test);
             let is_maven = is_maven_module(root, &model, &module);
             let served = served_by_service(root, &model, &scope.settings, &module);
@@ -168,6 +174,7 @@ pub(crate) async fn resolve_launch(
             test,
             policy,
             include_provided,
+            gradle,
             cancel,
             events,
         )
@@ -476,8 +483,13 @@ impl ServiceBuild<'_> {
     }
 }
 
-fn load_launch_model(scope: &workspace::Scope) -> BuildModel {
-    with_profiles(load(&scope.root, &scope.cache, &scope.settings), &scope.cache)
+/// `gradle`: without the Maven projects, which a folder with both builds belongs to.
+fn load_launch_model(scope: &workspace::Scope, gradle: bool) -> BuildModel {
+    let mut model = with_profiles(load(scope), &scope.cache);
+    if gradle {
+        model.maven = None;
+    }
+    model
 }
 
 fn is_maven_module(root: &Path, model: &BuildModel, module: &Path) -> bool {
@@ -572,6 +584,7 @@ async fn resolve_launch_without_jdtls(
     test: bool,
     policy: BuildPolicy,
     include_provided: bool,
+    gradle: bool,
     cancel: &CancellationToken,
     events: Option<LaunchEvents>,
 ) -> IdeResult<JavaLaunchInfo> {
@@ -582,7 +595,7 @@ async fn resolve_launch_without_jdtls(
         let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
         let structure_project = project.clone();
         tokio::task::spawn_blocking(move || {
-            let model = load_launch_model(&scope);
+            let model = load_launch_model(&scope, gradle);
             let aggregator = is_maven_aggregator(&scope.root, &model, &module);
             let on_event = |event: BuildEvent| {
                 if let Some(events) = &events {
@@ -634,6 +647,9 @@ async fn resolve_launch_without_jdtls(
                 let built = compile::LaunchBuild { class_dirs, failure: None, written_classes: Vec::new() };
                 return (model, Some(Ok(built)), false);
             }
+            let lost_input =
+                before.as_ref().is_some_and(|current| cache::lost_input(root, cache_dir, &module, test, current));
+            let kind = if lost_input { compile::BuildKind::Rebuild } else { kind };
             let built = match compile::build_for_launch(root, &model, &module, test, kind, &cancel, &on_event) {
                 // No build tool: a Java project builds from its Project Structure.
                 Err(e) if e.kind == ErrorKind::NotFound => {
@@ -664,9 +680,12 @@ async fn resolve_launch_without_jdtls(
             let succeeded = built.as_ref().ok().filter(|b| b.failure.is_none());
             let class_dirs = succeeded.map(|b| b.class_dirs.clone()).unwrap_or_default();
             let unchanged = succeeded
-                .and(before)
+                .and(before.as_ref())
                 .and_then(|before| inputs().filter(|after| before.same_inputs(after, root, &class_dirs)));
-            cache::record_build(root, cache_dir, &module, test, unchanged, &class_dirs);
+            match unchanged {
+                Some(inputs) => cache::record_build(root, cache_dir, &module, test, Some(inputs), &class_dirs),
+                None => cache::record_build(root, cache_dir, &module, test, before, &[]),
+            }
             (model, Some(built), false)
         })
         .await
@@ -680,7 +699,7 @@ async fn resolve_launch_without_jdtls(
         Some(Err(e)) if e.kind == ErrorKind::Cancelled => return Err(e),
         Some(Err(e)) => {
             return Err(IdeError::unavailable(format!(
-                "Cannot build the module without jdtls: {}. Running needs a Maven or Gradle build, or jdtls",
+                "Cannot build the module: {}. It needs a Maven or Gradle build, or Java sources and a JDK to compile them",
                 e.message
             )));
         }
@@ -738,6 +757,14 @@ async fn resolve_launch_without_jdtls(
             },
         )?;
         info.class_paths = class_paths;
+        if !by_service && !is_maven && model.gradle_for_module(root, &module).is_some() {
+            let built = info.output_dirs.iter().map(PathBuf::from).collect();
+            let used: Vec<_> = info.class_paths.iter().chain(&info.module_paths).map(PathBuf::from).collect();
+            info.output_dirs = compile::gradle_launch_output_dirs(root, &model, built, &used)
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+        }
         if !by_service {
             apply_maven_system_classpath(&mut info, root, &model, &module);
         }
@@ -1311,7 +1338,7 @@ pub async fn java_javadoc(
             let module = resolve(&options.module);
             let Some(program) = javadoc_program(&options.java) else { return Ok(None) };
             let scope = workspace::scope_for(&project, &module)?;
-            let model = load_launch_model(&scope);
+            let model = load_launch_model(&scope, false);
             let service = ServiceBuild {
                 service: &service,
                 data_dir: &data_dir,
@@ -1521,7 +1548,7 @@ pub async fn java_junit_runner(
     let registries_only = host.configured_registries_only();
     tokio::task::spawn_blocking(move || {
         let scope = workspace::scope_for(&project, &module)?;
-        let model = load_launch_model(&scope);
+        let model = load_launch_model(&scope, false);
         let surefire = model
             .maven
             .as_ref()
@@ -1912,8 +1939,8 @@ mod tests {
         let mut settings = Settings::default();
         settings.languages.java.maven.local_repository = tmp.path().join("m2").to_string_lossy().into_owned();
 
-        let classpath =
-            groovy_classpath(&root, &tmp.path().join("cache"), &settings, (&root, &globset::GlobSet::empty()));
+        let scope = workspace::Scope::alone(root.clone(), tmp.path().join("cache"), settings);
+        let classpath = groovy_classpath(&scope, (&root, &globset::GlobSet::empty()));
         assert_eq!(classpath.len(), 1, "{classpath:?}");
         assert!(same_entry(&classpath[0], &jar.to_string_lossy(), cfg!(windows)), "{classpath:?}");
     }
@@ -2620,9 +2647,10 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
     if !valid {
         return Ok(None);
     }
-    let (root, cache, settings) = (project.root.clone(), project.build_cache_dir(), project.settings.effective());
     host.blocking(move || {
-        let model = load(&root, &cache, &settings);
+        let scope = workspace::window_scope(&project);
+        let model = load(&scope);
+        let workspace::Scope { root, cache, settings, .. } = scope;
         let libraries = library_roots(&root, &model, &cache, &settings);
         // `a.Paths.V1` is `a/Paths/V1.class` in any library, else, `Paths` looking like a class, its
         // member `a/Paths$V1.class`.
@@ -2632,11 +2660,17 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
             .filter(|&top| top == parts.len() || parts[top - 1].starts_with(|c: char| c.is_ascii_uppercase()))
             .map(|top| [parts[..top].join(".")].into_iter().chain(parts[top..].iter().map(|p| p.to_string())))
             .map(|names| names.collect::<Vec<_>>().join("$"));
+        let archives: Vec<PathBuf> =
+            libraries.iter().filter_map(|path| Some(ide_vfs::split_archive_path(path)?.0)).collect();
         for class in classes {
             let entry = format!("{}.class", class.replace('.', "/"));
+            let having = library_classes::having(&project.library_classes, &archives, &entry);
             for path in &libraries {
                 let bytes = match ide_vfs::split_archive_path(path) {
-                    Some((archive, _)) => ide_vfs::read_archive_entry(&archive, &entry).ok().map(|(bytes, _)| bytes),
+                    Some((archive, _)) if having.contains(&archive.as_path()) => {
+                        ide_vfs::read_archive_entry(&archive, &entry).ok().map(|(bytes, _)| bytes)
+                    }
+                    Some(_) => None,
                     None => std::fs::read(path.join(&entry)).ok(),
                 };
                 let Some(bytes) = bytes else { continue };
@@ -2700,13 +2734,9 @@ fn library_groups(
 /// The classpath groovy-language-server compiles the project's scripts against: the jars and
 /// class folders of its libraries, from the build model last loaded or synced (no build runs).
 /// The JDK is the server's own, and source archives hold no classes.
-pub(crate) fn groovy_classpath(
-    root: &Path,
-    cache: &Path,
-    settings: &Settings,
-    excludes: (&Path, &globset::GlobSet),
-) -> Vec<String> {
-    let model = load(root, cache, settings);
+pub(crate) fn groovy_classpath(scope: &workspace::Scope, excludes: (&Path, &globset::GlobSet)) -> Vec<String> {
+    let workspace::Scope { root, cache, settings, .. } = scope;
+    let model = load(scope);
     let mut seen = std::collections::HashSet::new();
     library_groups(root, &model, cache, settings, excludes)
         .into_iter()

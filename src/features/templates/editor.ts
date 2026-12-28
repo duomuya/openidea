@@ -21,7 +21,6 @@ import {
 import {
   EditorSelection,
   EditorState,
-  Facet,
   Prec,
   StateEffect,
   StateField,
@@ -43,8 +42,7 @@ import {
 import { getContext } from "@/platform/context";
 import { structure, type StructuralRanges } from "@/editor/structure";
 import { showHint } from "@/editor/lsp/hint";
-import { docOf } from "@/editor/lsp/lsp";
-import { hoistRefusal } from "@/editor/refactor/introduce";
+import { lazyFunction } from "@/platform/lazyFunction";
 import { consumePostfixIntroduce, markPostfixIntroduce } from "@/editor/refactor/serverIntroduce";
 import {
   bodyFromText,
@@ -58,6 +56,7 @@ import {
 import { surroundEntries, surroundersFor, type Surrounder } from "./live/surrounders";
 import { liveTemplates, newTemplateId, saveTemplate, useLiveTemplateOptions } from "./live/store";
 import { inCommentOrString, templateFunctions } from "./editorContext";
+import { pythonTemplateContexts } from "./live/python";
 import {
   candidatesFor,
   findPostfixTarget,
@@ -68,7 +67,7 @@ import {
 } from "./postfix/model";
 import { usePostfixSettings } from "./postfix/store";
 import { showChooser, type ChooserItem } from "./popup/store";
-import { promptAbbreviation } from "./emmet/AbbreviationDialog";
+import { promptAbbreviation } from "./emmet/abbreviationPrompt";
 import { expandEmmetAtCaret, isJsxRange, surroundSyntax } from "./emmet/editor";
 import { hasEmmet, JSX_LANGUAGES, loadEmmet, wrapWithAbbreviation, type EmmetSyntax } from "./emmet/model";
 import { useEmmetSettings, type EmmetExpandKey } from "./emmet/store";
@@ -84,32 +83,9 @@ import { charAround } from "@/platform/codePoints";
 import { tx } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
 import { knownUser, loadUserName } from "./userName";
+import { templateDoc } from "./target";
 
-export interface TemplateDocInfo {
-  path: string;
-  language: string;
-}
-
-/** The view a template action runs in: the focused editable diff pane, else the active editor. */
-export function templateTarget(): { view: EditorView; ctx: EditorDocContext } | null {
-  const context = getContext();
-  if (context.diffEditorFocus || context.embeddedEditorFocus) {
-    const view = focusedDiffPane(true);
-    if (!view) return null;
-    const info = view.state.facet(templateDoc);
-    return {
-      view,
-      ctx: docOf(view) ?? { doc: -1, path: info.path, language: info.language, uiMode: null, readOnly: false },
-    };
-  }
-  const editor = activeEditor();
-  return editor ? { view: editor.view, ctx: editor.ctx } : null;
-}
-
-/** Document path / language for template contexts. */
-export const templateDoc = Facet.define<TemplateDocInfo, TemplateDocInfo>({
-  combine: (v) => v[v.length - 1] ?? { path: "", language: "plaintext" },
-});
+const hoistRefusal = lazyFunction(() => import("@/editor/refactor/introduce"), "hoistRefusal");
 
 /**
  * Language-data key under which the template completion source is published.
@@ -849,6 +825,10 @@ export function templateEditorExtension(ctx: EditorDocContext): Extension {
   const assembly = ctx.language === "jsonc" && /\.(asmdef|asmref)$/i.exec(ctx.path)?.[1]?.toLowerCase();
   if (hasEmmet(ctx.language) && useEmmetSettings.getState().enabled) void loadEmmet().catch(() => {});
   if (isTauri()) void loadUserName();
+  const contextProvider: ContextProvider = (state, pos) => [
+    ...(state.facet(templateDoc).language === "python" ? pythonTemplateContexts(state, pos) : []),
+    ...(assembly && useProject.getState().project?.unity ? [`unity-${assembly}`] : []),
+  ];
   return [
     templateDoc.of({ path: ctx.path, language: ctx.language }),
     fieldCompletion,
@@ -859,7 +839,7 @@ export function templateEditorExtension(ctx: EditorDocContext): Extension {
     endTemplateLookup,
     EditorState.languageData.of(() => [
       {
-        [TEMPLATE_CONTEXT_KEY]: () => (assembly && useProject.getState().project?.unity ? [`unity-${assembly}`] : []),
+        [TEMPLATE_CONTEXT_KEY]: contextProvider,
         [EXTRA_COMPLETION_KEY]: templateCompletionSource,
         [EXCLUSIVE_COMPLETION_KEY]: (state: EditorState) =>
           state.field(templateLookup, false) ? templateLookupSource : null,

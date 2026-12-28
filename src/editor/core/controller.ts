@@ -1020,13 +1020,10 @@ export class EditorController implements SlotHost {
       this.restoredViews.delete(model.path);
       slot.restoreView(restored);
     } else if (!from) {
-      // A file that lost its tab comes back where it was; the entry is spent,
-      // so a second reopen starts at the top.
+      // A file that lost its tab comes back where it was, every time it reopens
+      // (like IDEA's per-file editor history); closing refreshes the record.
       const closed = this.closedViews.get(model.path);
-      if (closed) {
-        this.closedViews.delete(model.path);
-        slot.restoreView(closed);
-      }
+      if (closed) slot.restoreView(closed);
     }
     this.restoredTabs.delete(tabId);
     const active = this.activeTabOf();
@@ -1366,22 +1363,26 @@ export class EditorController implements SlotHost {
     return this.walkNavigation(this.vimNav, direction, steps);
   }
 
+  private caretPlace() {
+    const slot = this.activeSlot;
+    return slot && !slot.disposed ? { path: slot.model.path, ...slot.caret() } : null;
+  }
+
   /** Navigate › Last Edit Location (⇧⌘⌫): repeated, walks back through older edits. */
   lastEditLocation() {
-    const slot = this.activeSlot;
-    const caret = slot && !slot.disposed ? { path: slot.model.path, ...slot.caret() } : null;
-    return this.goToEdit(this.edits.back(caret));
+    return this.goToEdit(this.edits.back(this.caretPlace()));
   }
 
   /** Navigate › Next Edit Location: back towards the newest edit. */
   nextEditLocation() {
-    return this.goToEdit(this.edits.forward());
+    return this.goToEdit(this.edits.forward(this.caretPlace()));
   }
 
   private async goToEdit(loc: { path: string; line: number; col: number } | null) {
     if (!loc) return false;
     if (this.activeSlot) this.recordNav(this.activeSlot);
     await this.openFile(loc.path, { selection: { line: loc.line, col: loc.col }, focus: true });
+    this.edits.arrived(this.caretPlace());
     return true;
   }
 
