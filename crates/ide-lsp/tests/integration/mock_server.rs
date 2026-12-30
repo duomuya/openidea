@@ -757,6 +757,32 @@ fn java_siblings(h: &Harness) -> Vec<PathBuf> {
         .collect()
 }
 
+/// java-debug starts programs over its jdtls's environment, which may name the user's proxy.
+#[tokio::test]
+async fn a_java_debug_launch_gets_the_auto_proxy_unless_it_or_its_jdtls_names_one() {
+    thread_local! {
+        static FORWARDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    ide_core::process::set_auto_proxy(|| FORWARDER.get().then(|| "http://127.0.0.1:43210".to_owned()));
+    for (server, launch, forwarded) in
+        [("OTHER", "PORT", true), ("HTTPS_PROXY", "PORT", false), ("OTHER", "https_proxy", false)]
+    {
+        let h = harness_configured("java", "java", &[("jdtls", incremental_caps())], |cfg| {
+            cfg.env = std::iter::once((server.to_owned(), "mine".to_owned())).collect();
+        });
+        h.launcher.state("jdtls").respond("workspace/executeCommand", json!(5005));
+        let file = h.root.join("Main.java");
+        std::fs::write(&file, "class Main {}").unwrap();
+        assert_eq!(h.mgr.java_debug_server(&file).await.unwrap(), 5005);
+        FORWARDER.set(true);
+        let vars = h.mgr.java_debug_auto_proxy(5005, &[launch.to_owned()]);
+        FORWARDER.set(false);
+        let inherited = ide_core::proxy_settings::PROXY_ENV.iter().any(|n| ide_core::process::host_var_os(n).is_some());
+        assert_eq!(!vars.is_empty(), forwarded && !inherited, "{server} {launch}: {vars:?}");
+        h.mgr.shutdown_all().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn java_sharing_is_opt_in_and_keeps_module_requests_on_one_instance() {
     for shared in [false, true] {
@@ -3543,6 +3569,38 @@ async fn semantic_tokens_without_range_support_report_the_failure() {
     assert!(h.mgr.semantic_tokens_range(doc, lines, CancellationToken::new()).await.unwrap().is_none());
 }
 
+/// A `null` answer for semantic tokens means the server has none, not an error.
+#[tokio::test(flavor = "multi_thread")]
+async fn semantic_tokens_null_answers_mean_none() {
+    let mut caps = incremental_caps();
+    caps["semanticTokensProvider"]["full"] = json!({ "delta": true });
+    caps["semanticTokensProvider"]["range"] = json!(true);
+    let h = harness(&[("mock", caps)]);
+    let (doc, _) = h.open("a.mk", "let x = 1");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    const FULL: &str = "textDocument/semanticTokens/full";
+    const DELTA: &str = "textDocument/semanticTokens/full/delta";
+    const RANGE: &str = "textDocument/semanticTokens/range";
+
+    s.respond(FULL, Value::Null);
+    assert!(h.mgr.semantic_tokens(doc).await.unwrap().is_none());
+
+    // A cached resultId makes the next call ask for a delta; a `null` delta falls back to a
+    // full request, whose `null` answer again means none.
+    s.respond(FULL, json!({ "resultId": "1", "data": [0, 4, 1, 1, 1] }));
+    assert_eq!(h.mgr.semantic_tokens(doc).await.unwrap().unwrap().data, [0, 4, 1, 1, 1]);
+    s.respond(DELTA, Value::Null);
+    s.respond(FULL, Value::Null);
+    assert!(h.mgr.semantic_tokens(doc).await.unwrap().is_none());
+    assert_eq!(s.requested(DELTA).len(), 1);
+    assert_eq!(s.requested(FULL).len(), 3);
+
+    s.respond(RANGE, Value::Null);
+    let lines = Range::new(Pos::new(0, 0), Pos::new(0, 9));
+    assert!(h.mgr.semantic_tokens_range(doc, lines, CancellationToken::new()).await.unwrap().is_none());
+}
+
 /// A server disabled in settings while its crash backoff is still sleeping stays gone: the
 /// pending restart must not bring it back as a process nothing lists or stops.
 #[tokio::test(flavor = "multi_thread")]
@@ -3813,6 +3871,36 @@ async fn configuration_answer_resyncs_open_documents_of_opted_in_servers() {
         ]
     );
     assert_eq!(s.launches.load(Ordering::SeqCst), 1);
+}
+
+/// Godot publishes diagnostics only for documents it is sent: saving one open file re-sends the
+/// others, and a returning window re-sends them all after the editor rescanned the project.
+#[tokio::test(flavor = "multi_thread")]
+async fn editor_attached_servers_recheck_other_open_documents_on_save_and_focus() {
+    let h = harness_configured("mock", "mk", &[("mock", incremental_caps())], |cfg| {
+        cfg.connect = Some("127.0.0.1:9".into());
+    });
+    let (doc_a, path_a) = h.open("a.mk", "a");
+    let (_doc_b, path_b) = h.open("b.mk", "b");
+    let uri_a = uri_of(&path_a);
+    let uri_b = uri_of(&path_b);
+    let s = h.launcher.state("mock");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    eventually(|| s.docs.lock().contains_key(&uri_a) && s.docs.lock().contains_key(&uri_b)).await;
+
+    let changes = || s.notified("textDocument/didChange");
+    let before_save = changes().len();
+    h.mgr.did_save(doc_a, "a");
+    eventually(|| changes().len() > before_save).await;
+    assert_eq!(changes().last().unwrap()["textDocument"]["uri"], uri_b.as_str());
+    assert_eq!(changes().last().unwrap()["contentChanges"][0]["text"], "b");
+
+    let before_focus = changes().len();
+    h.mgr.recheck_editor_attached_documents();
+    eventually(|| changes().len() >= before_focus + 2).await;
+    let after = changes();
+    let uris: Vec<&str> = after[before_focus..].iter().map(|v| v["textDocument"]["uri"].as_str().unwrap()).collect();
+    assert!(uris.contains(&uri_a.as_str()) && uris.contains(&uri_b.as_str()), "{uris:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5956,6 +6044,24 @@ async fn a_snapshot_equal_to_the_closed_file_is_checked_as_that_file_without_pub
     assert_eq!(shown(&h, &path, "mock"), None);
 }
 
+/// Its configuration can name files by path, which a copy under another name would not match.
+#[tokio::test(flavor = "multi_thread")]
+async fn eslint_checks_a_snapshot_under_the_files_own_path_beside_the_open_document() {
+    let h = harness(&[("eslint", pull_caps())]);
+    let s = h.launcher.state("eslint");
+    *s.responder.lock() = Some(pull_responder());
+    let (_, path) = h.open("a.mk", "newer\n");
+    h.wait_status("eslint", ServerStatus::Ready).await;
+
+    let items = h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", false, &Default::default()).await.unwrap();
+    assert_eq!(items.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["bad"]);
+    let opened = uris(&s.notified("textDocument/didOpen"));
+    assert_eq!(opened.len(), 2);
+    assert_eq!(opened[1].split_once('?').map(|(file, _)| file), Some(uri_of(&path).as_str()));
+    eventually(|| uris(&s.notified("textDocument/didClose")) == opened[1..]).await;
+    assert!(s.notified("textDocument/didChange").is_empty());
+}
+
 /// What a server published is not known to be about the text it has now.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_publishes_checks_a_copy_of_a_snapshot_equal_to_the_document() {
@@ -7132,6 +7238,51 @@ async fn jdt_class_file_contents() {
     let source = h.mgr.virtual_document(&source_uri).await.unwrap();
     assert!(!source.decompiled);
     assert_eq!(source.title, "WithSources.java");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recompiled_class_file_is_decompiled_again() {
+    let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
+    h.open("App.java", "class App {}\n");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let s = h.launcher.state("jdtls");
+    let class = h.root.join("App.class");
+    std::fs::write(&class, b"old").unwrap();
+    let uri = uri_of(&class);
+    // jdtls keeps what it decompiled from a path until its cache is dropped.
+    let kept: Arc<Mutex<Option<String>>> = Arc::default();
+    *s.responder.lock() = Some(Arc::new({
+        let class = class.clone();
+        move |_, method, params| match method {
+            "java/classFileContents" => {
+                let read = || format!("class App {{}} // {}", std::fs::read_to_string(&class).unwrap());
+                Some(json!(kept.lock().get_or_insert_with(read).clone()))
+            }
+            "workspace/executeCommand" if params["command"] == "openidea.java.refreshArchives" => {
+                assert!(params["arguments"][0].is_string(), "without an archive the command keeps the sources");
+                *kept.lock() = None;
+                Some(json!(0))
+            }
+            _ => None,
+        }
+    }));
+    assert_eq!(h.mgr.virtual_document(&uri).await.unwrap().text, "class App {} // old");
+    assert!(!h.mgr.library_class_changed(&uri));
+    let modified = std::fs::metadata(&class).unwrap().modified().unwrap();
+    std::fs::write(&class, b"new").unwrap();
+    let file = std::fs::File::options().write(true).open(&class).unwrap();
+    file.set_modified(modified + Duration::from_secs(5)).unwrap();
+    assert!(h.mgr.library_class_changed(&uri));
+    assert_eq!(h.mgr.virtual_document(&uri).await.unwrap().text, "class App {} // new");
+    let refreshes = || {
+        s.requested("workspace/executeCommand")
+            .iter()
+            .filter(|p| p["command"] == "openidea.java.refreshArchives")
+            .count()
+    };
+    assert_eq!(refreshes(), 1);
+    h.mgr.virtual_document(&uri).await.unwrap();
+    assert_eq!(refreshes(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

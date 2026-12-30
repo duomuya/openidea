@@ -920,6 +920,36 @@ describe("bridge events", () => {
     }
   });
 
+  it("passes a JSON object argument to find actions as an object", async () => {
+    const answerCommand = vi.fn().mockResolvedValue(undefined);
+    setPluginsBackend({ ...backend, answerCommand });
+    const run = vi.fn();
+    const dispose = registerAction({ id: "find.inPath", title: "Find in Files", run });
+    try {
+      handleRuntimeEvent({
+        type: "executeCommand",
+        requestId: "find-object",
+        id: "find.inPath",
+        arg: '{"query":"someIdentifier"}',
+        chain: ["caller"],
+      });
+      await waitFor(() => expect(answerCommand).toHaveBeenCalledWith("find-object", { kind: "value", value: null }));
+      expect(run).toHaveBeenCalledWith(expect.objectContaining({ arg: { query: "someIdentifier" } }));
+
+      handleRuntimeEvent({
+        type: "executeCommand",
+        requestId: "find-plain",
+        id: "find.inPath",
+        arg: "not json",
+        chain: ["caller"],
+      });
+      await waitFor(() => expect(answerCommand).toHaveBeenCalledWith("find-plain", { kind: "value", value: null }));
+      expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ arg: "not json" }));
+    } finally {
+      dispose();
+    }
+  });
+
   it("reports an IDE action failure back to the plugin", async () => {
     const answerCommand = vi.fn().mockResolvedValue(undefined);
     setPluginsBackend({ ...backend, answerCommand });
@@ -1679,8 +1709,7 @@ describe("PluginsPage", () => {
     });
     render(<PluginsPage />);
     const list = await screen.findByRole("list", { name: "Available plugins" });
-    expect(await within(list).findByText("Index unreachable")).toBeInTheDocument();
-    expect(within(list).queryByText("[object Object]")).not.toBeInTheDocument();
+    expect(await screen.findByText("Update failed: Index unreachable")).toBeInTheDocument();
     expect(within(list).queryByText(new RegExp(NO_REPOSITORY))).not.toBeInTheDocument();
   });
 });

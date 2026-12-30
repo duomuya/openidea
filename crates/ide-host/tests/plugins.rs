@@ -585,6 +585,39 @@ fn read_file_is_confined_to_the_project() {
     assert_eq!(f.status("misbehave"), PluginStatus::Active);
 }
 
+/// `project.read-files` reads each path as `read-file`, in order, and refuses oversized batches.
+#[test]
+fn read_files_reads_like_read_file_in_order_and_bounds_batches() {
+    let f = fixture(Limits::default());
+    f.install(&misbehave_pkg());
+    std::fs::write(f.project.join("src/other.txt"), "other\n").unwrap();
+    std::fs::write(f.project.join("src/bad.bin"), [0xff, 0xfe]).unwrap();
+    let abs = f.project.join("src/other.txt");
+    f.workspace.open("src/notes.txt", &[]);
+    f.workspace.type_text("src/notes.txt", "typed ");
+    let paths = ["src/notes.txt", abs.to_str().unwrap(), "src/missing.txt", "../secret.txt", "src/bad.bin"];
+    let out = f.run("misbehave", "read-files", Some(&paths.join("\n"))).unwrap().unwrap();
+    assert_eq!(out, r#"[Some("typed one two three\nfour five\n"), Some("other\n"), None, None, None]"#);
+    // Without a project there is nothing to read.
+    let inv = Invocation::default();
+    let err = f.host.run_command("misbehave", "read-files", Some("src/notes.txt"), inv).unwrap_err().message;
+    assert!(err.contains("no project is open"), "{err}");
+    // A single file over 16 MiB is `None`; more than 16 MiB of text total is invalid.
+    std::fs::write(f.project.join("src/big.txt"), vec![b'a'; (16 << 20) + 1]).unwrap();
+    let out = f.run("misbehave", "read-files", Some("src/big.txt")).unwrap().unwrap();
+    assert_eq!(out, "[None]");
+    std::fs::write(f.project.join("src/a9.txt"), vec![b'a'; 9 << 20]).unwrap();
+    std::fs::write(f.project.join("src/b9.txt"), vec![b'b'; 9 << 20]).unwrap();
+    let two = "src/a9.txt\nsrc/b9.txt";
+    let err = f.run("misbehave", "read-files", Some(two)).unwrap_err();
+    assert!(err.contains("split"), "{err}");
+    // More than 512 paths is invalid before reading.
+    let many = vec!["src/notes.txt"; 513].join("\n");
+    let err = f.run("misbehave", "read-files", Some(&many)).unwrap_err();
+    assert!(err.contains("512") && err.contains("split"), "{err}");
+    assert_eq!(f.status("misbehave"), PluginStatus::Active);
+}
+
 /// `project.read-bytes` returns the exact bytes on disk, where `read-file`
 /// wants UTF-8, and follows `read-file`'s confinement rules.
 #[test]
@@ -2149,7 +2182,7 @@ fn idle_instances_are_reclaimed_and_schedules_reactivate() {
     assert_eq!(f.host.instances(), 0);
     let info = f.host.info_of("misbehave").unwrap();
     assert_eq!((info.status, info.stats.reclaims), (PluginStatus::Inactive, 1));
-    assert_eq!(f.command_titles("misbehave").len(), 28, "contributions stay");
+    assert_eq!(f.command_titles("misbehave").len(), 29, "contributions stay");
     assert_eq!(f.run("misbehave", "echo", Some("y")).unwrap().as_deref(), Some("y"));
     assert_eq!(f.host.info_of("misbehave").unwrap().stats.activations, 2);
 
@@ -3979,7 +4012,7 @@ fn grouped_views_fixture_renders_and_scopes_context_and_reveal() {
         f.run("grouped-views", "reveal", Some(view)).unwrap();
         assert!(f.take_events().iter().any(|(client, event)| matches!(
             event,
-            PluginEvent::RevealView { plugin_id, view: target }
+            PluginEvent::RevealView { plugin_id, view: target, anchor: None }
                 if client.as_deref() == Some("main") && plugin_id == "grouped-views" && target == view
         )));
     }
@@ -4479,6 +4512,46 @@ fn pick_at_fixture_anchors_the_prompt_and_returns_the_chosen_key() {
 }
 
 #[test]
+fn reveal_at_fixture_anchors_popup_dialogs_and_rejects_other_views() {
+    use ide_plugin::RevealAnchor;
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("reveal-at"));
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+
+    f.take_events();
+    let res = f.run("test.reveal-at", "reveal-at", Some("card|/work/a.rs")).unwrap();
+    assert_eq!(res.as_deref(), Some("card:/work/a.rs"));
+    let expected = RevealAnchor {
+        path: "/work/a.rs".into(),
+        range: ide_core::Range { start: ide_core::Pos { line: 3, col: 4 }, end: ide_core::Pos { line: 3, col: 12 } },
+    };
+    assert!(f.take_events().iter().any(|(client, event)| matches!(
+        event,
+        PluginEvent::RevealView { plugin_id, view, anchor }
+            if client.as_deref() == Some("main")
+                && plugin_id == "test.reveal-at"
+                && view == "card"
+                && anchor.as_ref() == Some(&expected)
+    )));
+
+    // Only `popup = true` dialogs can use `reveal-at`.
+    let err = f.run("test.reveal-at", "reveal-at", Some("modal|/work/a.rs")).unwrap_err();
+    assert!(err.contains("popup = true"), "{err}");
+    let err = f.run("test.reveal-at", "reveal-at", Some("panel|/work/a.rs")).unwrap_err();
+    assert!(err.contains("popup = true"), "{err}");
+    let err = f.run("test.reveal-at", "reveal-at", Some("missing|/work/a.rs")).unwrap_err();
+    assert!(err.contains("declares no dialog"), "{err}");
+    let err = f.run("test.reveal-at", "reveal-at", Some("card|relative.rs")).unwrap_err();
+    assert!(err.contains("absolute"), "{err}");
+
+    // Requires an invoking window (not a background call).
+    let no_window = Invocation { client: None, ..f.inv() };
+    let err =
+        f.host.run_command("test.reveal-at", "reveal-at", Some("card|/work/a.rs"), no_window).unwrap_err().message;
+    assert!(err.contains("window"), "{err}");
+}
+
+#[test]
 fn search_picker_uses_one_component_call_and_only_its_own_window() {
     let f = fixture(Limits::default());
     f.install(&sample("pick-at"));
@@ -4541,11 +4614,78 @@ fn search_picker_requires_api_1_26() {
     let copy = f._tmp.path().join("old-picker");
     copy_dir(&sample("pick-at"), &copy);
     let manifest = copy.join("plugin.toml");
-    let text = std::fs::read_to_string(&manifest).unwrap().replace("^1.26", "^1.22");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace("^1.28", "^1.22");
     std::fs::write(manifest, text).unwrap();
     f.install(&copy);
     let error = f.run("test.pick-at", "pick-search", None).unwrap_err();
     assert!(error.contains("ui.pick-search") && error.contains("1.26"), "{error}");
+}
+
+#[test]
+fn read_key_returns_the_pressed_key_and_excludes_the_wait_from_the_budget() {
+    use ide_plugin::Prompt;
+    let f = fixture(Limits { timeout: Duration::from_millis(500), ..Limits::default() });
+    let info = f.install(&sample("pick-at"));
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+
+    let ask = |answer: Option<&[&str]>, delay: Duration| {
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| f.run("test.pick-at", "read-key", None));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let (client, prompt_id, prompt) = loop {
+                let asked = f.take_events().into_iter().find_map(|(client, e)| match e {
+                    PluginEvent::PromptRequested { prompt_id, prompt, .. } => Some((client, prompt_id, prompt)),
+                    _ => None,
+                });
+                if let Some(asked) = asked {
+                    break asked;
+                }
+                assert!(Instant::now() < deadline && !running.is_finished(), "the command never asked");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert_eq!(client.as_deref(), Some("main"));
+            std::thread::sleep(delay);
+            let answer = answer.map(|a| a.iter().map(|s| (*s).to_owned()).collect());
+            assert!(f.host.answer_prompt(&prompt_id, answer));
+            (running.join().unwrap(), prompt)
+        })
+    };
+
+    let (result, prompt) = ask(Some(&["Escape"]), Duration::from_millis(1200));
+    assert_eq!(prompt, Prompt::ReadKey);
+    assert_eq!(result.unwrap().as_deref(), Some("Escape"), "the wait is not part of the 500 ms budget");
+
+    let (result, prompt) = ask(None, Duration::ZERO);
+    assert_eq!(prompt, Prompt::ReadKey);
+    assert_eq!(result.unwrap().as_deref(), Some("none"), "dismissed when the editor loses focus");
+}
+
+#[test]
+fn read_key_requires_events_input() {
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("pick-at"));
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+    f.host.set_capability("test.pick-at", "events.input", false).unwrap();
+    f.take_events();
+    let error = f.run("test.pick-at", "read-key", None).unwrap_err();
+    assert!(error.contains("events.input"), "{error}");
+    assert!(
+        f.take_events().iter().all(|(_, e)| !matches!(e, PluginEvent::PromptRequested { .. })),
+        "a denied call asks nothing"
+    );
+}
+
+#[test]
+fn read_key_requires_api_1_28() {
+    let f = fixture(Limits::default());
+    let copy = f._tmp.path().join("old-read-key");
+    copy_dir(&sample("pick-at"), &copy);
+    let manifest = copy.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace("^1.28", "^1.27");
+    std::fs::write(manifest, text).unwrap();
+    f.install(&copy);
+    let error = f.run("test.pick-at", "read-key", None).unwrap_err();
+    assert!(error.contains("ui.read-key") && error.contains("1.28"), "{error}");
 }
 
 #[test]
@@ -4608,7 +4748,7 @@ fn commands_ask_the_user_and_reveal_their_views() {
     f.take_events();
     f.run("jobs", "reveal", Some("jobs")).unwrap();
     let revealed = f.take_events().into_iter().find_map(|(client, e)| match e {
-        PluginEvent::RevealView { plugin_id, view } => Some((client, plugin_id, view)),
+        PluginEvent::RevealView { plugin_id, view, anchor: None } => Some((client, plugin_id, view)),
         _ => None,
     });
     assert_eq!(revealed, Some((Some("main".into()), "jobs".into(), "jobs".into())));

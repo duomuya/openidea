@@ -1156,6 +1156,13 @@ fn env_name_eq(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
     }
 }
 
+/// Readies `command` for a call that adds `env`, which may name a proxy in place of the Auto mode's
+/// forwarder but not of the user's manual one ([`append_process_env`] refuses a name that is set).
+fn prepare_process(command: &mut StdCommand, env: &[(String, String)]) {
+    let manual = ide_core::proxy_settings::proxy().manual();
+    ide_core::process::prepare_with(command, env.iter().map(|(name, _)| name).filter(|_| !manual));
+}
+
 /// Validates against the environment after `prepare`, then freezes that snapshot
 /// so only new keys are added, including when the host environment changes later.
 fn append_process_env(command: &mut StdCommand, env: &[(String, String)]) -> Result<(), HostError> {
@@ -1199,6 +1206,7 @@ type SettingSnapshots = BTreeMap<(Option<String>, String), BTreeMap<String, Stri
 
 /// State shared by the host and every plugin's [`PluginApi`].
 pub(super) struct Shared {
+    pub(super) mcp_visibility: super::mcp::VisibilityCache,
     pub sink: Arc<dyn PluginEventSink>,
     pub websockets: super::websocket::WebSocketHub,
     pub(super) input_method_reader: RwLock<Option<super::InputMethodReader>>,
@@ -1278,6 +1286,7 @@ pub(super) struct Shared {
     /// looks up and records "always allow" hosts right where a request runs.
     pub ledger: Arc<Mutex<Ledger>>,
     pub project_pins: ProjectPins,
+    pub(super) focused_contexts: Mutex<super::editor_context::FocusedContexts>,
     pub event_editors: RwLock<HashMap<String, ide_plugin::EditorContext>>,
     providers: Arc<super::providers::Providers>,
     /// Validated UI declarations (settings schemas, declared views).
@@ -1357,6 +1366,7 @@ impl Shared {
             appearance: RwLock::default(),
             http_environments: RwLock::default(),
             sink: sink.clone(),
+            mcp_visibility: super::mcp::VisibilityCache::new(),
             websockets: super::websocket::WebSocketHub::new(sink.clone()),
             input_method_reader: RwLock::default(),
             workspace: RwLock::new(None),
@@ -1368,6 +1378,7 @@ impl Shared {
             ledger,
             project_pins: Arc::default(),
             event_editors: RwLock::default(),
+            focused_contexts: Mutex::default(),
             data_dir,
             tasks: Mutex::default(),
             next_task: AtomicU64::new(1),
@@ -1560,6 +1571,7 @@ impl Shared {
     /// Cancels prompts and drops context keys scoped to window `client` (it closed).
     /// Refuses further writes for it (late commands) until [`Self::reopen_client`].
     pub fn forget_client(&self, client: &str) {
+        self.mcp_visibility.forget_window(client);
         let mut closed = self.closed_clients.lock();
         closed.insert(client.to_owned());
         self.end_tasks_matching(|task| task.owner.window() == Some(client));
@@ -1577,6 +1589,7 @@ impl Shared {
         self.content_tabs.lock().retain(|(_, window, _), _| window != client);
         self.content_requests.lock().retain(|(_, window, _), _| window != client);
         self.event_editors.write().remove(client);
+        self.focused_contexts.lock().clear(client);
         self.setting_snapshots.lock().retain(|(window, _), _| window.as_deref() != Some(client));
         let mine: Vec<_> = {
             let mut processes = self.processes.lock();
@@ -2882,6 +2895,10 @@ impl HostApi for PluginApi {
     ) -> Result<(), HostError> {
         self.connect_database(root, client, id, cancel, timeout)
     }
+    fn mcp_tools_changed(&self) {
+        self.shared.mcp_visibility.invalidate_plugin(self.pkg.id());
+    }
+
     fn mcp_stdio_command(&self, client: &str) -> Option<Vec<String>> {
         let host = self.shared.workspace()?.database_host()?;
         let root = host.project(client).ok()?.root.clone();
@@ -3904,12 +3921,39 @@ impl HostApi for PluginApi {
         }
     }
 
-    fn reveal_view(&self, client: Option<&str>, view: &str, allow_dialogs: bool) -> Result<(), HostError> {
+    fn reveal_view(
+        &self,
+        client: Option<&str>,
+        view: &str,
+        allow_dialogs: bool,
+        anchor: Option<ide_plugin::RevealAnchor>,
+    ) -> Result<(), HostError> {
         // A tool window comes to the front; a dialog (API 1.18) opens only from interactive calls.
         let is_view = self.shared.ui.items(super::ui_points::VIEWS, Some(self.id())).iter().any(|i| i.key == view);
         let dialog =
             self.shared.ui.items(super::ui_points::DIALOGS, Some(self.id())).into_iter().find(|i| i.key == view);
-        if !is_view {
+        if anchor.is_some() {
+            if !allow_dialogs {
+                return Err(HostError::Invalid(format!(
+                    "cannot open plugin dialog {view:?} from a non-interactive MCP tool call"
+                )));
+            }
+            let Some(dialog) = &dialog else {
+                return Err(if is_view {
+                    HostError::Invalid(format!(
+                        "`reveal-at` only opens dialogs declared with `popup = true`, not view {view:?}"
+                    ))
+                } else {
+                    HostError::NotFound(format!("the plugin declares no dialog {view:?}"))
+                });
+            };
+            if dialog.decl["popup"] != true {
+                return Err(HostError::Invalid(format!(
+                    "dialog {view:?} must declare `popup = true` to use `reveal-at`"
+                )));
+            }
+            from_window(client, "reveal a popup at an editor range")?;
+        } else if !is_view {
             if dialog.is_some() && !allow_dialogs {
                 return Err(HostError::Invalid(format!(
                     "cannot open plugin dialog {view:?} from a non-interactive MCP tool call"
@@ -3925,7 +3969,7 @@ impl HostApi for PluginApi {
         }
         self.shared
             .sink
-            .emit(client, PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned() });
+            .emit(client, PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned(), anchor });
         Ok(())
     }
 
@@ -5122,7 +5166,7 @@ impl HostApi for PluginApi {
         stages.approve = stages.lap();
         let cwd = self.spawn_dir(cwd);
         let mut command = StdCommand::new(&binary);
-        ide_core::process::prepare(&mut command);
+        prepare_process(&mut command, &cmd.env);
         append_process_env(&mut command, &cmd.env)?;
         ide_core::process::own_group(&mut command);
         stages.prepare = stages.lap();
@@ -5309,7 +5353,7 @@ impl HostApi for PluginApi {
             }
         }
         let mut command = StdCommand::new(&binary);
-        ide_core::process::prepare(&mut command);
+        prepare_process(&mut command, &cmd.env);
         append_process_env(&mut command, &cmd.env)?;
         ide_core::process::own_group(&mut command);
         let mut child = command

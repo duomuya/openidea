@@ -110,7 +110,7 @@ import { ServiceImportHost } from "./serviceImport";
 import { selectedBuildTarget } from "./buildTarget";
 import { configurationChecks } from "./configurationChecks";
 import { runBeforeLaunch } from "./beforeLaunch";
-import { compoundChildren, createdConfigs } from "./configs";
+import { compoundChildren, configLabel, createdConfigs } from "./configs";
 import { targetDebuggable, remoteDebugBlocked } from "./remote";
 import { debugOnTarget } from "./targetDebug";
 import { isDebugOnly, registerBuiltinTypes, typeForConfig } from "./types";
@@ -146,7 +146,8 @@ import { syncClangdDatabase } from "./clangdDatabase";
 import { launchSettingsGutter } from "./launchSettingsGutter";
 import { terraformGutter } from "./terraformGutter";
 import { runGutter } from "./runGutter";
-import { markdownCommandGutter } from "./markdownCommands";
+import { previewBlockCommands } from "@/platform/markdownCommands";
+import { commandMenuItems, markdownCommandGutter, type CommandEntry } from "./markdownCommands";
 import { gradleDelegation } from "./gradleRun";
 import { activateStackTrace, useStackTraces } from "./stackTrace";
 import { activateTestImport } from "./importedTests";
@@ -182,6 +183,7 @@ import {
   trackRecentConfigurations,
   useRun,
   isLive,
+  type SessionStatus,
 } from "./store";
 import { rerunFailedConfigs } from "./testing/rerun";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
@@ -201,15 +203,42 @@ const ConfigChooserOverlay = lazyWhen(
 function trackFailedTestSelection(): () => void {
   let signature = "";
   let generation = 0;
+  const EMPTY: string[][] = [];
+  let lastId: string | null | undefined;
+  let lastStatus: SessionStatus | undefined;
+  let lastBase: RunConfig | undefined;
+  let lastPaths: string[][] = EMPTY;
   const update = () => {
     const state = useRun.getState();
-    const id =
-      (state.activeSession && failedTests(state.activeSession).length ? state.activeSession : null) ??
-      [...state.sessions].reverse().find((s) => failedTests(s.id).length > 0)?.id;
+    let id: string | null = null;
+    let paths: string[][] = EMPTY;
+    if (state.activeSession) {
+      const activePaths = failedTests(state.activeSession);
+      if (activePaths.length) {
+        id = state.activeSession;
+        paths = activePaths;
+      }
+    }
+    if (!id) {
+      for (const s of [...state.sessions].reverse()) {
+        const p = failedTests(s.id);
+        if (p.length) {
+          id = s.id;
+          paths = p;
+          break;
+        }
+      }
+    }
     const session = state.sessions.find((s) => s.id === id);
     const base = session && baseConfigOf(session);
-    const paths = id ? failedTests(id) : [];
-    const next = JSON.stringify([id, session?.status, base, paths]);
+    const status = session?.status;
+    // Fast path for output flushes: the cached paths array changes whenever the tree's version does.
+    if (id === lastId && status === lastStatus && base === lastBase && paths === lastPaths) return;
+    const next = JSON.stringify([id, status, base, paths]);
+    lastId = id;
+    lastStatus = status;
+    lastBase = base;
+    lastPaths = paths;
     if (next === signature) return;
     signature = next;
     const request = ++generation;
@@ -573,7 +602,7 @@ function stopAction(arg?: unknown) {
   const debug = useDebugRunSessions.getState().sessions;
   const items = [
     ...withoutAttachedDebug(running, useDebugRunSessions.getState().serviceSessions).map((s): MenuItem => ({
-      label: s.config.name,
+      label: configLabel(s.config, useRun.getState().configs),
       verbatim: true,
       icon: "run",
       run: () => void stopSession(s.id),
@@ -856,6 +885,31 @@ export function activate(): () => void {
       prepare: prepareMenu,
     }),
     registerActions([
+      {
+        id: "run.markdownBlock",
+        title: "Run Markdown Code Block",
+        category: "Run",
+        hidden: true,
+        run: async ({ arg }) => {
+          if (!arg || typeof arg !== "object") return;
+          const { language, source, path, x, y } = arg as {
+            language?: string | null;
+            source?: string;
+            path?: string;
+            x?: number;
+            y?: number;
+          };
+          if (!path || typeof source !== "string") return;
+          const commands = previewBlockCommands(typeof language === "string" ? language : null, source);
+          if (!commands.length) return;
+          const entry: CommandEntry = { kind: "block", name: "preview", line: 0, lines: commands };
+          const items = await commandMenuItems(entry, path);
+          const first = items.length === 1 ? items[0] : undefined;
+          if (first && "run" in first) first.run?.();
+          else if (items.length > 1)
+            showContextMenu({ clientX: typeof x === "number" ? x : 0, clientY: typeof y === "number" ? y : 0 }, items);
+        },
+      },
       {
         id: "run.updateApplication",
         title: "Update Application",

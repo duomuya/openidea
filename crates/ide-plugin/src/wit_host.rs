@@ -2,7 +2,7 @@
 //! types and the implementation of every import. Capabilities are checked
 //! here; a missing one returns `error::denied` (the plugin can degrade).
 
-use crate::runtime::{CallerDeadline, MAX_TITLE, SettingsTarget, StoreData, clip};
+use crate::runtime::{CallerDeadline, HostApi, MAX_TITLE, SettingsTarget, StoreData, clip};
 use crate::sandbox;
 use crate::types::{
     EditorContext, EventKind, HostError, HttpRequest, MAX_PICK_ITEMS, NotificationLevel, PickItem, ProcessChunk,
@@ -11,6 +11,7 @@ use crate::types::{
 use ide_core::ipc_path::to_ipc;
 use ide_extension::Capability;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use wasmtime::component::Resource;
 
@@ -736,7 +737,8 @@ impl StoreData {
                 Prompt::QuickPick { .. }
                 | Prompt::Input { multiline: false, .. }
                 | Prompt::Confirm { .. }
-                | Prompt::Message { .. },
+                | Prompt::Message { .. }
+                | Prompt::ReadKey,
                 Some(client),
             ) => Some(client.clone()),
             _ => {
@@ -1276,6 +1278,15 @@ impl ui::Host for StoreData {
         Ok(self.ask(prompt).map(|answer| answer.and_then(|text| text.into_iter().next())))
     }
 
+    fn read_key(&mut self) -> Fallible<Option<String>> {
+        let answer = (|| {
+            self.require(Capability::InputEvents)?;
+            self.host.require_api("ui.read-key", 28).map_err(to_wit)?;
+            self.ask(Prompt::ReadKey).map(|answer| answer.and_then(|keys| keys.into_iter().next()))
+        })();
+        Ok(answer)
+    }
+
     fn confirm(&mut self, title: String, body: String) -> Fallible<bool> {
         let prompt = Prompt::Confirm { title: clip(title, MAX_TITLE), message: clip(body, 16 << 10) };
         Ok(self.ask(prompt).map(|answer| answer.is_some()))
@@ -1388,6 +1399,79 @@ impl workspace::Host for StoreData {
     }
 }
 
+/// Most paths one `workspace.read-files` call accepts.
+const MAX_BATCH_READ_FILES: usize = 512;
+/// Most total text one `workspace.read-files` call returns.
+const MAX_BATCH_READ_BYTES: usize = sandbox::MAX_READ_BYTES as usize;
+
+/// `resolve_in_project` for a host reference usable from worker threads.
+fn resolve_in_project_roots(host: &dyn HostApi, root: &Path, path: &str) -> Result<PathBuf, String> {
+    sandbox::resolve_in_root(root, path)
+        .or_else(|root_error| sandbox::resolve_in_roots(&host.member_roots(root), path).map_err(|_| root_error))
+}
+
+/// Reads one project file as `read-file` does: sandbox resolution, then the
+/// unsaved editor text, then the disk. Any refusal or failure is `None`.
+fn read_project_file(host: &dyn HostApi, root: &Path, path: &str) -> Option<String> {
+    let real = resolve_in_project_roots(host, root, path).ok()?;
+    if let Some(text) = host.buffer_text(&real) {
+        return Some(text);
+    }
+    sandbox::read_text(&real).ok()
+}
+
+/// `read` for each of `items` on a few threads, preserving order. `Err` when
+/// the texts read exceed `budget`; `None` for a file that could not be read or
+/// a panicking worker.
+fn read_each_within<T: Sync>(
+    items: &[T],
+    budget: usize,
+    read: impl Fn(&T) -> Option<String> + Sync,
+) -> Result<Vec<Option<String>>, ()> {
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let chunk = items.len().div_ceil(workers).max(1);
+    let used = AtomicUsize::new(0);
+    let over = AtomicBool::new(false);
+    let read = &read;
+    let chunks: Vec<Vec<Option<String>>> = std::thread::scope(|scope| {
+        let parts: Vec<_> = items
+            .chunks(chunk)
+            .map(|part| {
+                let used = &used;
+                let over = &over;
+                (
+                    part.len(),
+                    scope.spawn(move || {
+                        part.iter()
+                            .map(|item| {
+                                if over.load(Ordering::Relaxed) {
+                                    return None;
+                                }
+                                let text = read(item)?;
+                                let total = used.fetch_add(text.len(), Ordering::Relaxed) + text.len();
+                                if total > budget {
+                                    over.store(true, Ordering::Relaxed);
+                                    None
+                                } else {
+                                    Some(text)
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+            })
+            .collect();
+        parts
+            .into_iter()
+            .map(|(len, handle)| handle.join().unwrap_or_else(|_| std::iter::repeat_with(|| None).take(len).collect()))
+            .collect()
+    });
+    if over.load(Ordering::Relaxed) {
+        return Err(());
+    }
+    Ok(chunks.into_iter().flatten().collect())
+}
+
 impl workspace::HostProject for StoreData {
     fn search_text(
         &mut self,
@@ -1454,6 +1538,27 @@ impl workspace::HostProject for StoreData {
                 return Ok(text);
             }
             sandbox::read_text(&real).map_err(wit::Error::Failed)
+        }))
+    }
+
+    fn read_files(&mut self, this: Resource<ProjectRes>, paths: Vec<String>) -> Fallible<Vec<Option<String>>> {
+        if let Err(e) = self.require(Capability::ProjectRead) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&this)?.root.clone();
+        if paths.len() > MAX_BATCH_READ_FILES {
+            return Ok(Err(wit::Error::Invalid(format!(
+                "read-files accepts at most {MAX_BATCH_READ_FILES} paths per call; split into smaller batches"
+            ))));
+        }
+        Ok(self.trace_lookup("workspace.read-files", |this| {
+            let host = this.host.as_ref();
+            read_each_within(&paths, MAX_BATCH_READ_BYTES, |path| read_project_file(host, &root, path)).map_err(|()| {
+                wit::Error::Invalid(format!(
+                    "read-files returns at most {} MiB of text per call; split into smaller batches",
+                    MAX_BATCH_READ_BYTES >> 20
+                ))
+            })
         }))
     }
 
@@ -1764,9 +1869,7 @@ impl StoreData {
     /// LSP resolve them). When no root accepts the path, the resource root's own
     /// refusal is the error, as if there were no members.
     fn resolve_in_project(&self, root: &Path, path: &str) -> Result<PathBuf, String> {
-        sandbox::resolve_in_root(root, path).or_else(|root_error| {
-            sandbox::resolve_in_roots(&self.host.member_roots(root), path).map_err(|_| root_error)
-        })
+        resolve_in_project_roots(self.host.as_ref(), root, path)
     }
     /// [`Self::resolve_in_project`] for a content write's destination.
     fn resolve_writable_in_project(&self, root: &Path, path: &str) -> Result<PathBuf, String> {
@@ -2475,6 +2578,11 @@ impl events::Host for StoreData {
         }
         if kind == EventKind::InputMethodChanged
             && let Err(e) = self.host.require_api(kind.name(), 25)
+        {
+            return Ok(Err(to_wit(e)));
+        }
+        if kind == EventKind::EditorContextChanged
+            && let Err(e) = self.host.require_api(kind.name(), 27)
         {
             return Ok(Err(to_wit(e)));
         }
@@ -3882,7 +3990,22 @@ impl views::Host for StoreData {
             return Ok(Err(e));
         }
         let client = self.invocation.client.clone();
-        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive).map_err(to_wit))
+        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive, None).map_err(to_wit))
+    }
+
+    fn reveal_at(&mut self, view: String, path: String, range: wit::Range) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.reveal-at", 27) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if let Err(e) = validate_ui_path(&path) {
+            return Ok(Err(e));
+        }
+        let client = self.invocation.client.clone();
+        let anchor = crate::RevealAnchor { path, range: core_range(range) };
+        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive, Some(anchor)).map_err(to_wit))
     }
 
     fn set_badge(&mut self, view: String, badge: Option<String>) -> Fallible<()> {
@@ -5999,6 +6122,13 @@ impl bindings::openidea::plugin::extensions::Host for StoreData {
     }
 }
 impl bindings::openidea::plugin::mcp::Host for StoreData {
+    fn tools_changed(&mut self) -> wasmtime::Result<()> {
+        if self.last_call != "mcp-visibility" {
+            self.host.mcp_tools_changed();
+        }
+        Ok(())
+    }
+
     fn stdio_command(&mut self) -> wasmtime::Result<Option<Vec<String>>> {
         Ok(self.client().and_then(|client| self.host.mcp_stdio_command(client)))
     }
@@ -6054,6 +6184,15 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
             })
             .map_err(to_wit))
     }
+}
+
+pub(crate) mod visibility_bindings {
+    wasmtime::component::bindgen!({ world: "mcp-visibility", path: "../../wit",
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+        },
+    });
 }
 
 pub(crate) mod mcp_bindings {
