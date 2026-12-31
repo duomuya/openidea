@@ -688,6 +688,8 @@ pub fn export(request: &NccPatchRequest, project_root: &Path, is_ncchome: bool) 
         return Err("补丁文件夹为空，无法生成补丁".into());
     }
     zip_dir(&patch_dir, &zip_path)?;
+    // The zip is the only deliverable: drop the folder it was built from.
+    std::fs::remove_dir_all(&patch_dir).map_err(|e| format!("Cannot remove {}: {e}", patch_dir.display()))?;
     Ok(NccPatchResult { zip_path: zip_path.to_string_lossy().replace('\\', "/"), file_count })
 }
 
@@ -902,32 +904,38 @@ mod tests {
         };
         let result = export(&request, ws.path(), true).unwrap();
 
+        use std::io::Read;
         let patch_dir = out.path().join("patch_测试_V1");
-        // public java → classes (class + inner + source), public resource → classes
-        let classes_dir = patch_dir.join("replacement/modules/erm/classes");
-        assert!(classes_dir.join("nc/test/A.class").is_file());
-        assert!(classes_dir.join("nc/test/A$1.class").is_file());
-        assert!(classes_dir.join("nc/test/A.java").is_file());
-        assert!(classes_dir.join("nc/test/config.xml").is_file());
-        // The trio.
-        let install = std::fs::read_to_string(patch_dir.join("installpatch.xml")).unwrap();
-        assert!(install.contains("<from>/replacement/modules/</from>"), "{install}");
-        let meta = std::fs::read_to_string(patch_dir.join("packmetadata.xml")).unwrap();
-        assert!(meta.contains("<modifiedJavaClasses>"), "{meta}");
-        assert!(meta.contains("nc.test.A"), "{meta}");
-        assert!(meta.contains("<bugs>1001</bugs>"));
-        assert!(meta.contains("<patchName>patch_测试_V1</patchName>"));
-        let readme = std::fs::read_to_string(patch_dir.join("readme.txt")).unwrap();
-        assert!(readme.contains("1001 - 登录失败"));
-        // The zip exists and holds the replacement entries.
+        // The zip is the only deliverable: the folder it was built from is removed.
+        assert!(!patch_dir.exists());
         let zip_file = std::fs::File::open(&result.zip_path).unwrap();
         let mut zip = zip::ZipArchive::new(zip_file).unwrap();
         let mut names: Vec<String> = Vec::new();
         for i in 0..zip.len() {
             names.push(zip.by_index(i).unwrap().name().unwrap().into_owned());
         }
-        assert!(names.iter().any(|n| n == "replacement/modules/erm/classes/nc/test/A.class"), "{names:?}");
-        assert!(names.iter().any(|n| n == "installpatch.xml"));
+        // public java → classes (class + inner + source), public resource → classes
+        for expected in [
+            "replacement/modules/erm/classes/nc/test/A.class",
+            "replacement/modules/erm/classes/nc/test/A$1.class",
+            "replacement/modules/erm/classes/nc/test/A.java",
+            "replacement/modules/erm/classes/nc/test/config.xml",
+        ] {
+            assert!(names.iter().any(|n| n == expected), "{expected} missing from {names:?}");
+        }
+        // The trio.
+        let mut install = String::new();
+        zip.by_name("installpatch.xml").unwrap().read_to_string(&mut install).unwrap();
+        assert!(install.contains("<from>/replacement/modules/</from>"), "{install}");
+        let mut meta = String::new();
+        zip.by_name("packmetadata.xml").unwrap().read_to_string(&mut meta).unwrap();
+        assert!(meta.contains("<modifiedJavaClasses>"), "{meta}");
+        assert!(meta.contains("nc.test.A"), "{meta}");
+        assert!(meta.contains("<bugs>1001</bugs>"));
+        assert!(meta.contains("<patchName>patch_测试_V1</patchName>"));
+        let mut readme = String::new();
+        zip.by_name("readme.txt").unwrap().read_to_string(&mut readme).unwrap();
+        assert!(readme.contains("1001 - 登录失败"));
         assert!(result.file_count >= 2);
     }
 
@@ -948,9 +956,11 @@ mod tests {
             files: vec![NccPatchFile { path: client.to_string_lossy().replace('\\', "/"), module: String::new() }],
             ..NccPatchRequest::default()
         };
-        export(&request, ws.path(), true).unwrap();
-        let patch_dir = out.path().join("patch_client");
-        assert!(patch_dir.join("replacement/hotwebs/nccloud/WEB-INF/classes/nc/test/Client.class").is_file());
+        let result = export(&request, ws.path(), true).unwrap();
+        // The folder built for the zip is removed; the zip carries the hotwebs entry.
+        assert!(!out.path().join("patch_client").exists());
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&result.zip_path).unwrap()).unwrap();
+        assert!(zip.by_name("replacement/hotwebs/nccloud/WEB-INF/classes/nc/test/Client.class").is_ok());
     }
 
     #[test]
