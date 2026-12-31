@@ -19,6 +19,7 @@ import {
 } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import type { MenuItem } from "@/ui";
+import { CompileProgressHost } from "./CompileProgress";
 import { PatchDialogHost } from "./PatchDialog";
 import { ToolsDialogsHost } from "./ToolsDialogs";
 import { commitTargets, exportFromGit } from "./git";
@@ -285,6 +286,7 @@ export function activate(): () => void {
     registerYonyouPatchActions(),
     registerOverlay({ id: "yonyouPatch.dialog", component: PatchDialogHost }),
     registerOverlay({ id: "yonyouPatch.tools", component: ToolsDialogsHost }),
+    registerOverlay({ id: "yonyouPatch.compileProgress", component: CompileProgressHost }),
     // Tools menu, after the IDE's own entries (the slot plugins use too):
     // export commands and helpers, each as its own submenu like the context menus below.
     registerMenuSlotItem("pluginTools", {
